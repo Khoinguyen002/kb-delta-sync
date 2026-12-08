@@ -375,7 +375,7 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
       <div class="kpi-card">
         <div class="kpi-label">Latest Run Status</div>
         <div class="kpi-value" style="font-size:16px; padding-top:5px;">{_status_indicator(latest_status)}</div>
-        <div class="kpi-meta">Zero duplicate remote documents</div>
+        <div class="kpi-meta">Hash-based deduplication enabled</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Latest Delta (+ / ~ / =)</div>
@@ -419,7 +419,7 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
     </section>
 
     <div class="footnote">
-      <span>* Est. Chunks is calculated client-side using Gemini's exact white_space_config window (300 words, 50-word overlap) because the Gemini API does not expose server-side chunkCount.</span>
+      <span>* Est. Chunks is estimated client-side using the same 300-word / 50-word overlap window configured for Gemini white_space_config, because the Gemini API does not expose server-side chunkCount.</span>
       <span>Endpoint: <a href="/health">/health</a></span>
     </div>
   </main>
@@ -882,7 +882,7 @@ def _render_demo_html(
           <span class="bot-avatar">{OPTIBOT_MARK_SVG}</span>
           <div class="msg-bot-body">
             <div class="msg-bot-bubble">
-              <p>Hi! Ask me a question about OptiSigns and I'll answer strictly from the API-synced docs with Article URL citations. Switch between <strong>Managed</strong> and <strong>Self-Hosted</strong> to inspect both RAG architectures.</p>
+              <p>Hi! Ask me a question about OptiSigns and I answer from the API-synced docs with Article URL citations. Switch between <strong>Managed</strong> and <strong>Self-Hosted</strong> to inspect both RAG architectures.</p>
             </div>
           </div>
         </div>

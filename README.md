@@ -1,6 +1,6 @@
 # KB Delta Sync
 
-Stateless Help Center scraper, HTML-to-Markdown normalizer, and daily incremental uploader into a **Google Gemini File Search Store** (100% API-driven — zero manual UI upload).
+Stateless Help Center scraper, HTML-to-Markdown normalizer, and daily incremental uploader into a **Google Gemini File Search Store** (fully programmatic API upload — no manual UI upload).
 
 ## Setup & Local Run
 
@@ -29,12 +29,12 @@ docker run --rm -e API_KEY="$GEMINI_API_KEY" kb-delta-sync main.py
 
 ## Chunking & Stateless Delta Strategy
 
-- **Chunking:** Uploads `.md` files (`text/markdown`, automatic `text/plain` fallback) with Gemini `white_space_config` (`max_tokens_per_chunk=300`, `max_overlap_tokens=50` whitespace words, well below Gemini's 512-word ceiling). Because the Gemini File Search API does not expose a server-side `chunkCount` field, logs report exact API counts (`files_uploaded`, `store_active_documents`, `store_size_bytes`) plus a client-side **`estimated_chunks_embedded`** computed with the identical 300/50 sliding window.
-- **Hash-Only Delta Sync:** Canonical Markdown hashes `SHA-256(# Title + Article URL + cleaned body)` and intentionally **excludes `updated_at`** (Zendesk bumps `updated_at` on votes/comments without body edits). Each run paginates all remote documents (`page_size=20`), skips matching active hashes, and updates changes atomically (**upload new → poll `op.error is None` → `force=True` delete old**). Store policy is additive (older articles aging out of the top-50 window are retained).
+- **Chunking:** Uploads `.md` files (`text/markdown`, with `text/plain` fallback on MIME rejection) using Gemini `white_space_config` (`max_tokens_per_chunk=300`, `max_overlap_tokens=50` whitespace words, below Gemini's 512-word ceiling). Because the Gemini File Search API does not expose a server-side `chunkCount` field, logs report API-returned counts (`files_uploaded`, `store_active_documents`, `store_size_bytes`) plus a client-side **`estimated_chunks_embedded`** computed with the same 300/50 whitespace sliding window.
+- **Hash-Only Delta Sync:** Canonical Markdown hashes `SHA-256(# Title + Article URL + cleaned body)` and intentionally **excludes `updated_at`** (Zendesk bumps `updated_at` on votes/comments without body edits). Each run paginates remote documents (`page_size=20`), skips matching active hashes, and applies upload-before-delete updates (**upload new → poll `op.error is None` → `force=True` delete old**, with next-run reconciliation if a delete fails transiently). Store policy is additive (older articles aging out of the top-50 window are retained).
 
 ## Assistant Sanity Check (`"How do I add a YouTube video?"`)
 
-Google AI Studio's web UI currently does not expose API-created `FileSearchStore` resources (`fileSearchStores/*`) for interactive attachment. To verify the exact API-populated store (`fileSearchStores/kbdeltasyncstore-0416v9dk8yl4`) without manual UI upload, we query it live via `python main.py --ask "..."` or the demo UI (`/demo`):
+Google AI Studio's web UI currently does not expose API-created `FileSearchStore` resources (`fileSearchStores/*`) for interactive attachment. To verify the API-populated store (`fileSearchStores/kbdeltasyncstore-0416v9dk8yl4`) without manual UI upload, we query it live via `python main.py --ask "..."` or the demo UI (`/demo`):
 
 ![Assistant grounded reply with Article URL citations](docs/screenshot-assistant.png)
 

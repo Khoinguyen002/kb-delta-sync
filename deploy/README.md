@@ -59,7 +59,7 @@ location / {
 }
 
 # Auth-protected interactive demo & LLM inference endpoints
-location ~ ^/(demo|api/ask)(/|$) {
+location ~* ^/(demo|api/ask)(/|$) {
     auth_basic "OptiBot Assistant Demo";
     auth_basic_user_file /etc/nginx/.htpasswd_kds;
 
