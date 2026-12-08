@@ -1,7 +1,7 @@
-"""Read-only daily job logs server and optional local-only assistant tester.
+"""Read-only daily job logs server and auth-gated assistant demo (Gemini + Boost Qdrant/Groq).
 
-Public VPS deployment exposes ONLY read-only routes (`/health`, `/logs`, `/api/logs`)
-with ENABLE_LOCAL_CHAT=false (default) so zero LLM API quota is exposed publicly.
+Public deployments keep ENABLE_LOCAL_CHAT=false by default unless explicitly opted in
+behind authentication (e.g. Nginx HTTP Basic Auth) with per-minute rate limiting.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import time
 from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from dotenv import load_dotenv
@@ -24,7 +24,9 @@ from app.design_tokens import DESIGN_TOKENS_CSS, GOOGLE_FONTS_LINK
 from src.config import load_settings
 from src.logger import read_run_logs
 from src.prompts import SYSTEM_PROMPT
+from src.sinks.boost_rag import DEFAULT_GROQ_MODEL, BoostRagEngine
 from src.sinks.gemini_sink import GeminiFileSearchSink
+from src.sinks.qdrant_sink import BatchEmbedder, QdrantSink
 
 # Bespoke geometric Delta-Sync brand mark (layered prism + directional sync pulse)
 BRAND_LOGO_SVG = (
@@ -51,6 +53,11 @@ OPTIBOT_MARK_SVG = (
     "</svg>"
 )
 
+BOLT_SVG = (
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
+    '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>'
+)
+
 FAVICON_DATA_URI = "data:image/svg+xml," + quote(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">'
     '<rect width="32" height="32" rx="9" fill="#14A375"/>'
@@ -62,6 +69,7 @@ FAVICON_DATA_URI = "data:image/svg+xml," + quote(
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=500)
+    mode: Literal["gemini", "boost"] = "gemini"
 
 
 def _format_bytes(num_bytes: Any) -> str:
@@ -304,7 +312,6 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
         {demo_nav}
       </nav>
     </div>
-    <span class="status-meta"><span class="status-dot"></span><span>Read-only endpoint</span></span>
   </header>
 
   <main class="container">
@@ -320,7 +327,7 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
       <div class="kpi-card">
         <div class="kpi-label">Total Logged Runs</div>
         <div class="kpi-value">{total_runs}</div>
-        <div class="kpi-meta">Daily cron schedule (02:00 UTC)</div>
+        <div class="kpi-meta">Daily schedule (02:00 UTC)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Latest Run Status</div>
@@ -377,17 +384,27 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
 </html>"""
 
 
-def _render_demo_html(store_display_name: str, model_name: str) -> str:
+def _render_demo_html(
+    store_display_name: str,
+    gemini_model: str,
+    *,
+    boost_enabled: bool,
+    groq_model: str,
+    qdrant_collection: str,
+) -> str:
     safe_store = html.escape(store_display_name)
-    safe_model = html.escape(model_name)
+    safe_gemini_model = html.escape(gemini_model)
+    safe_groq_model = html.escape(groq_model)
+    safe_collection = html.escape(qdrant_collection)
     safe_prompt = html.escape(SYSTEM_PROMPT)
+    boost_disabled_attr = "" if boost_enabled else ' disabled title="Configure QDRANT_URL and GROQ_API_KEY to enable Boost mode"'
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OptiBot — Local File Search Store Demo</title>
+  <title>OptiBot — File Search &amp; Boost RAG Demo</title>
   <link rel="icon" href="{FAVICON_DATA_URI}" />
   {GOOGLE_FONTS_LINK}
   <style>
@@ -470,10 +487,11 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
     .chat-header {{
       background: var(--bg-header);
       border-bottom: 1px solid var(--border-subtle);
-      padding: 15px 20px;
+      padding: 14px 20px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 12px;
     }}
     .chat-title-group {{
@@ -498,6 +516,47 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
     .chat-sub {{
       font-size: 12px;
       color: var(--text-secondary);
+    }}
+    /* Token Studio pill segmented mode toggle */
+    .mode-switch {{
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-pill);
+      padding: 3px;
+      gap: 2px;
+    }}
+    .mode-btn {{
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 13px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease;
+    }}
+    .mode-btn:hover:not(:disabled):not(.active) {{
+      color: var(--text-primary);
+    }}
+    .mode-btn.active {{
+      background: var(--bg-surface-elevated);
+      color: var(--text-primary);
+      font-weight: 600;
+    }}
+    .mode-btn.boost.active {{
+      background: var(--accent-primary);
+      color: var(--text-on-accent);
+    }}
+    .mode-btn:disabled {{
+      opacity: 0.4;
+      cursor: not-allowed;
     }}
     .messages {{
       flex: 1;
@@ -572,7 +631,8 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
       color: var(--text-muted);
       display: flex;
       align-items: center;
-      gap: 8px;
+      flex-wrap: wrap;
+      gap: 6px;
     }}
     /* Bot-side shimmer loading skeleton */
     @keyframes shimmerSweep {{
@@ -703,7 +763,7 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
 </head>
 <body>
   <div class="banner">
-    <span>Auth-protected test console querying the live API-populated Gemini File Search Store.</span>
+    <span>Auth-protected test console comparing managed Gemini File Search against self-hosted Qdrant + Groq Boost RAG.</span>
   </div>
   <header class="topbar">
     <div style="display:flex; align-items:center; gap:28px;">
@@ -716,30 +776,29 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
         <a class="nav-link active" href="/demo">Assistant Demo</a>
       </nav>
     </div>
-    <span class="status-meta mono"><span class="status-dot"></span><span>{safe_model}</span></span>
   </header>
 
   <main class="layout">
     <aside class="info-card">
       <h2 class="info-title">API Grounding Context</h2>
-      <p class="info-copy">
-        Google AI Studio's web UI does not expose API-created <code>FileSearchStore</code> resources for interactive attachment. This console queries the exact store populated via Python API.
+      <p class="info-copy" id="context-desc">
+        Google AI Studio's web UI does not expose API-created <code>FileSearchStore</code> resources. Toggle between managed Gemini File Search and self-hosted Qdrant + Groq Boost RAG.
       </p>
       <div class="meta-row">
-        <span class="meta-label">Store Display Name</span>
-        <span class="meta-val mono">{safe_store}</span>
+        <span class="meta-label">Backend</span>
+        <span class="meta-val mono" id="backend-val">Gemini File Search</span>
       </div>
       <div class="meta-row">
-        <span class="meta-label">Resolved Store ID</span>
-        <span class="meta-val mono" id="store-id-val">Resolves on first query</span>
+        <span class="meta-label">Store / Collection</span>
+        <span class="meta-val mono" id="store-id-val">{safe_store}</span>
       </div>
       <div class="meta-row">
         <span class="meta-label">Model</span>
-        <span class="meta-val mono">{safe_model}</span>
+        <span class="meta-val mono" id="model-val">{safe_gemini_model}</span>
       </div>
       <div class="meta-row">
         <span class="meta-label">Chunking Strategy</span>
-        <span class="meta-val mono">300 words / 50 overlap</span>
+        <span class="meta-val mono" id="chunk-val">300 words / 50 overlap</span>
       </div>
       <div style="margin-top:14px; font-size:12px; color:var(--text-secondary); font-weight:600;">
         Verbatim System Prompt
@@ -753,10 +812,13 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
           <span class="bot-avatar">{OPTIBOT_MARK_SVG}</span>
           <div>
             <div class="chat-name">OptiBot</div>
-            <div class="chat-sub">Grounded strictly on API-uploaded Help Center docs</div>
+            <div class="chat-sub" id="chat-sub">Grounded strictly on API-uploaded Help Center docs</div>
           </div>
         </div>
-        <span class="status-meta"><span class="status-dot"></span><span>File Search Connected</span></span>
+        <div class="mode-switch" role="group" aria-label="RAG backend mode">
+          <button class="mode-btn active" type="button" id="mode-gemini" data-mode="gemini">Gemini</button>
+          <button class="mode-btn boost" type="button" id="mode-boost" data-mode="boost"{boost_disabled_attr}>{BOLT_SVG}<span>Boost</span></button>
+        </div>
       </div>
 
       <div class="messages" id="messages">
@@ -764,7 +826,7 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
           <span class="bot-avatar">{OPTIBOT_MARK_SVG}</span>
           <div class="msg-bot-body">
             <div class="msg-bot-bubble">
-              <p>Hi! Ask me a question about OptiSigns and I'll answer strictly from the API-synced File Search Store with Article URL citations.</p>
+              <p>Hi! Ask me a question about OptiSigns and I'll answer strictly from the API-synced docs with Article URL citations. Switch to <strong>Boost</strong> to compare self-hosted Qdrant + Groq speed.</p>
             </div>
           </div>
         </div>
@@ -796,12 +858,54 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
     const input = document.getElementById("question-input");
     const sendBtn = document.getElementById("send-btn");
     const messagesEl = document.getElementById("messages");
+    const backendVal = document.getElementById("backend-val");
     const storeIdEl = document.getElementById("store-id-val");
+    const modelVal = document.getElementById("model-val");
+    const chunkVal = document.getElementById("chunk-val");
+    const chatSub = document.getElementById("chat-sub");
+    const modeGeminiBtn = document.getElementById("mode-gemini");
+    const modeBoostBtn = document.getElementById("mode-boost");
+
     const BOT_AVATAR_HTML = '{OPTIBOT_MARK_SVG}';
+    const GEMINI_STORE_DISPLAY = '{safe_store}';
+    const GEMINI_MODEL = '{safe_gemini_model}';
+    const GROQ_MODEL = '{safe_groq_model}';
+    const QDRANT_COLLECTION = 'qdrant://{safe_collection}';
+
+    let activeMode = "gemini";
+    let resolvedGeminiStore = GEMINI_STORE_DISPLAY;
+
+    function setMode(mode) {{
+      if (mode === "boost" && modeBoostBtn.disabled) return;
+      activeMode = mode;
+      modeGeminiBtn.classList.toggle("active", mode === "gemini");
+      modeBoostBtn.classList.toggle("active", mode === "boost");
+      if (mode === "boost") {{
+        backendVal.textContent = "Qdrant + Groq (Boost)";
+        storeIdEl.textContent = QDRANT_COLLECTION;
+        modelVal.textContent = GROQ_MODEL;
+        chunkVal.textContent = "Heading-aware (768d Cosine)";
+        chatSub.textContent = "Self-hosted Qdrant retrieval + Groq low-latency inference";
+      }} else {{
+        backendVal.textContent = "Gemini File Search";
+        storeIdEl.textContent = resolvedGeminiStore;
+        modelVal.textContent = GEMINI_MODEL;
+        chunkVal.textContent = "300 words / 50 overlap";
+        chatSub.textContent = "Grounded strictly on API-uploaded Help Center docs";
+      }}
+    }}
+
+    modeGeminiBtn.addEventListener("click", () => setMode("gemini"));
+    modeBoostBtn.addEventListener("click", () => setMode("boost"));
 
     function formatTime(isoStr) {{
       const d = isoStr ? new Date(isoStr) : new Date();
       return d.toLocaleTimeString([], {{ hour: "2-digit", minute: "2-digit" }});
+    }}
+
+    function formatLatency(ms) {{
+      if (typeof ms !== "number" || Number.isNaN(ms)) return "";
+      return ms >= 1000 ? `${{(ms / 1000).toFixed(2)}}s` : `${{ms}}ms`;
     }}
 
     function appendInlineText(parent, text) {{
@@ -910,7 +1014,7 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }}
 
-    function appendBotShimmer() {{
+    function appendBotShimmer(mode) {{
       const wrap = document.createElement("div");
       wrap.className = "msg-bot-wrap";
       wrap.setAttribute("aria-busy", "true");
@@ -927,7 +1031,10 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
 
       const label = document.createElement("div");
       label.className = "shimmer-label";
-      label.textContent = "Searching uploaded docs & generating reply...";
+      label.textContent =
+        mode === "boost"
+          ? "Searching Qdrant vectors & generating via Groq..."
+          : "Searching uploaded docs & generating reply...";
 
       const b1 = document.createElement("div");
       b1.className = "shimmer-bar w1";
@@ -963,9 +1070,19 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
       const metaLine = document.createElement("div");
       metaLine.className = "msg-meta-line";
       const parts = [];
-      if (Array.isArray(data.grounding_chunks) && data.grounding_chunks.length > 0) {{
-        parts.push(`${{data.grounding_chunks.length}} grounding chunks retrieved`);
+      if (data.mode === "boost") {{
+        parts.push("Boost (Qdrant + Groq)");
+      }} else if (data.mode === "gemini") {{
+        parts.push("Gemini File Search");
       }}
+      if (Array.isArray(data.grounding_chunks) && data.grounding_chunks.length > 0) {{
+        const topScore = data.grounding_chunks[0] && typeof data.grounding_chunks[0].score === "number"
+          ? ` (top ${{data.grounding_chunks[0].score.toFixed(2)}})`
+          : "";
+        parts.push(`${{data.grounding_chunks.length}} chunks${{topScore}}`);
+      }}
+      const lat = formatLatency(data.latency_ms);
+      if (lat) parts.push(lat);
       parts.push(formatTime(data.timestamp));
       metaLine.textContent = parts.join(" · ");
       body.appendChild(metaLine);
@@ -975,8 +1092,9 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
     }}
 
     async function sendQuestion(question) {{
+      const reqMode = activeMode;
       appendUserMessage(question);
-      const shimmerEl = appendBotShimmer();
+      const shimmerEl = appendBotShimmer(reqMode);
       input.value = "";
       sendBtn.disabled = true;
 
@@ -984,19 +1102,20 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
         const res = await fetch("/api/ask", {{
           method: "POST",
           headers: {{ "Content-Type": "application/json" }},
-          body: JSON.stringify({{ question }}),
+          body: JSON.stringify({{ question, mode: reqMode }}),
         }});
         const data = await res.json();
         if (!res.ok) {{
           throw new Error(data.detail || `HTTP ${{res.status}}`);
         }}
-        if (data.store_name) {{
-          storeIdEl.textContent = data.store_name;
+        if (reqMode === "gemini" && data.store_name) {{
+          resolvedGeminiStore = data.store_name;
+          if (activeMode === "gemini") storeIdEl.textContent = data.store_name;
         }}
         shimmerEl.replaceWith(buildBotMessage(data));
       }} catch (err) {{
         shimmerEl.replaceWith(buildBotMessage({{
-          answer: `Error querying File Search Store: ${{err.message}}`,
+          answer: `Error querying assistant: ${{err.message}}`,
           grounding_chunks: [],
         }}));
       }} finally {{
@@ -1028,8 +1147,9 @@ def create_app(
     data_dir: Path | None = None,
     enable_local_chat: bool | None = None,
     sink: GeminiFileSearchSink | None = None,
+    boost_engine: BoostRagEngine | None = None,
 ) -> FastAPI:
-    """Create the FastAPI application for read-only logs (and optional local-only demo)."""
+    """Create the FastAPI application for job logs and auth-gated assistant demo."""
     load_dotenv()
 
     resolved_data_dir = data_dir or Path(os.getenv("DATA_DIR", "./data"))
@@ -1043,10 +1163,16 @@ def create_app(
         chat_enabled = enable_local_chat
 
     store_display_name = os.getenv("GEMINI_STORE_DISPLAY_NAME", "kb-delta-sync-store").strip()
-    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
+    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
+    groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip()
+    qdrant_collection = os.getenv("QDRANT_COLLECTION", "kb_articles").strip()
+    boost_configured = boost_engine is not None or bool(
+        (os.getenv("QDRANT_URL") or "").strip() and (os.getenv("GROQ_API_KEY") or "").strip()
+    )
 
     app = FastAPI(title="KB Delta Sync Logs", docs_url=None, redoc_url=None)
     cached_sink: dict[str, GeminiFileSearchSink | None] = {"instance": sink}
+    cached_boost: dict[str, BoostRagEngine | None] = {"instance": boost_engine}
     ask_timestamps: deque[float] = deque()
     ask_rate_limit = max(1, int(os.getenv("ASK_RATE_LIMIT_PER_MIN", "20")))
 
@@ -1063,6 +1189,33 @@ def create_app(
             )
         return cached_sink["instance"]
 
+    def _get_boost_engine() -> BoostRagEngine:
+        if cached_boost["instance"] is None:
+            settings = load_settings(require_api_key=True)
+            if not settings.qdrant_url or not settings.groq_api_key:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Boost mode requires QDRANT_URL and GROQ_API_KEY to be configured.",
+                )
+            embedder = BatchEmbedder(
+                provider=settings.embedding_provider,
+                gemini_api_key=settings.api_key,
+                openrouter_api_key=settings.openrouter_api_key or "",
+                model=settings.embedding_model,
+            )
+            qsink = QdrantSink(
+                qdrant_url=settings.qdrant_url,
+                collection=settings.qdrant_collection,
+                api_key=settings.qdrant_api_key,
+                embedder=embedder,
+            )
+            cached_boost["instance"] = BoostRagEngine(
+                qdrant_sink=qsink,
+                groq_api_key=settings.groq_api_key,
+                groq_model=settings.groq_model,
+            )
+        return cached_boost["instance"]
+
     @app.get("/", include_in_schema=False)
     def root() -> RedirectResponse:
         return RedirectResponse(url="/logs")
@@ -1072,6 +1225,7 @@ def create_app(
         return {
             "status": "ok",
             "local_chat_enabled": chat_enabled,
+            "boost_enabled": chat_enabled and boost_configured,
         }
 
     @app.get("/api/logs")
@@ -1092,9 +1246,17 @@ def create_app(
         if not chat_enabled:
             raise HTTPException(
                 status_code=404,
-                detail="Local demo UI is disabled. Set ENABLE_LOCAL_CHAT=true locally to enable.",
+                detail="Assistant demo UI is disabled. Set ENABLE_LOCAL_CHAT=true to enable.",
             )
-        return HTMLResponse(content=_render_demo_html(store_display_name, model_name))
+        return HTMLResponse(
+            content=_render_demo_html(
+                store_display_name,
+                gemini_model,
+                boost_enabled=boost_configured,
+                groq_model=groq_model,
+                qdrant_collection=qdrant_collection,
+            )
+        )
 
     @app.post("/api/ask")
     def api_ask(payload: AskRequest) -> dict[str, Any]:
@@ -1112,16 +1274,41 @@ def create_app(
                 detail="Rate limit exceeded. Please wait a moment before asking again.",
             )
         ask_timestamps.append(now)
+
+        if payload.mode == "boost":
+            try:
+                boost_res = _get_boost_engine().ask(payload.question.strip())
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {
+                "mode": "boost",
+                "question": boost_res.question,
+                "answer": boost_res.answer,
+                "model": boost_res.model,
+                "store_name": boost_res.store_name,
+                "grounding_chunks": boost_res.grounding_chunks,
+                "latency_ms": boost_res.latency_ms,
+                "retrieval_ms": boost_res.retrieval_ms,
+                "generation_ms": boost_res.generation_ms,
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+
+        t0 = time.monotonic()
         try:
             res = _get_sink().ask(payload.question.strip())
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+        latency_ms = int((time.monotonic() - t0) * 1000)
         return {
+            "mode": "gemini",
             "question": res.question,
             "answer": res.answer,
             "model": res.model,
             "store_name": res.store_name,
             "grounding_chunks": res.grounding_chunks,
+            "latency_ms": latency_ms,
             "timestamp": datetime.now(UTC).isoformat(),
         }
 

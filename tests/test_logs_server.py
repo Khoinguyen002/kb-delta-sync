@@ -1,4 +1,4 @@
-"""Tests for FastAPI read-only logs server and gated local demo endpoints."""
+"""Tests for FastAPI read-only logs server and gated Gemini/Boost demo endpoints."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.logs_server import create_app
+from src.sinks.boost_rag import BoostAskResult
 from src.sinks.gemini_sink import AskResult
 
 
@@ -22,13 +23,38 @@ class _StubSink:
         )
 
 
+class _StubBoostEngine:
+    def ask(self, question: str) -> BoostAskResult:
+        return BoostAskResult(
+            question=question,
+            answer="- Open Files/Assets -> Apps -> YouTube.\nArticle URL: https://support.optisigns.com/hc/en-us/articles/360051014713",
+            model="llama-3.3-70b-versatile",
+            store_name="qdrant://kb_articles",
+            grounding_chunks=[
+                {
+                    "title": "How to Use YouTube with OptiSigns > Creating a YouTube App",
+                    "uri": "https://support.optisigns.com/hc/en-us/articles/360051014713",
+                    "score": 0.74,
+                    "text": "Open Files/Assets...",
+                }
+            ],
+            retrieval_ms=110,
+            generation_ms=320,
+            latency_ms=430,
+        )
+
+
 def test_logs_server_handles_missing_and_corrupt_jsonl_and_blocks_chat_by_default(
     tmp_path: Path,
 ) -> None:
     app = create_app(data_dir=tmp_path, enable_local_chat=False)
     client = TestClient(app)
 
-    assert client.get("/health").json() == {"status": "ok", "local_chat_enabled": False}
+    assert client.get("/health").json() == {
+        "status": "ok",
+        "local_chat_enabled": False,
+        "boost_enabled": False,
+    }
     assert client.get("/api/logs").json() == {"count": 0, "runs": []}
     assert client.get("/logs").status_code == 200
     assert client.get("/demo").status_code == 404
@@ -66,21 +92,57 @@ def test_logs_server_handles_missing_and_corrupt_jsonl_and_blocks_chat_by_defaul
     assert "fileSearchStores/demo-123" in html_res.text
 
 
-def test_local_demo_enabled_serves_ui_and_answers_grounded_question(tmp_path: Path) -> None:
-    app = create_app(data_dir=tmp_path, enable_local_chat=True, sink=_StubSink())  # type: ignore[arg-type]
+def test_local_demo_supports_gemini_and_boost_modes(tmp_path: Path) -> None:
+    app = create_app(
+        data_dir=tmp_path,
+        enable_local_chat=True,
+        sink=_StubSink(),  # type: ignore[arg-type]
+        boost_engine=_StubBoostEngine(),  # type: ignore[arg-type]
+    )
     client = TestClient(app)
+
+    assert client.get("/health").json()["boost_enabled"] is True
 
     demo_res = client.get("/demo")
     assert demo_res.status_code == 200
     assert "OptiBot" in demo_res.text
-    assert "--bg-canvas" in demo_res.text
+    assert "mode-boost" in demo_res.text
+    assert "File Search Connected" not in demo_res.text
 
-    ask_res = client.post("/api/ask", json={"question": "How do I add a YouTube video?"})
-    assert ask_res.status_code == 200
-    body = ask_res.json()
-    assert body["store_name"] == "fileSearchStores/demo-123"
-    assert "Article URL:" in body["answer"]
-    assert len(body["grounding_chunks"]) == 1
+    ask_gemini = client.post(
+        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "gemini"}
+    )
+    assert ask_gemini.status_code == 200
+    body_g = ask_gemini.json()
+    assert body_g["mode"] == "gemini"
+    assert body_g["store_name"] == "fileSearchStores/demo-123"
+    assert "Article URL:" in body_g["answer"]
+
+    ask_boost = client.post(
+        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "boost"}
+    )
+    assert ask_boost.status_code == 200
+    body_b = ask_boost.json()
+    assert body_b["mode"] == "boost"
+    assert body_b["store_name"] == "qdrant://kb_articles"
+    assert body_b["model"] == "llama-3.3-70b-versatile"
+    assert body_b["latency_ms"] == 430
+    assert body_b["grounding_chunks"][0]["score"] == 0.74
+
+
+def test_boost_mode_returns_503_when_unconfigured(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("QDRANT_URL", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    app = create_app(
+        data_dir=tmp_path,
+        enable_local_chat=True,
+        sink=_StubSink(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    res = client.post(
+        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "boost"}
+    )
+    assert res.status_code == 503
 
 
 def test_local_demo_rate_limit_enforced(tmp_path: Path, monkeypatch) -> None:

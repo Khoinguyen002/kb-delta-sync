@@ -1,6 +1,6 @@
-# Extra Credit (Milestone 2): Self-Hosted Qdrant Sink & Heading-Aware Chunking
+# Extra Credit (Milestone 2): Self-Hosted Qdrant Sink, Heading-Aware Chunking & Boost RAG (Groq)
 
-While the primary pipeline targets Google Gemini's managed `FileSearchStore`, the sink layer (`src/sinks/`) also supports an **optional, opt-in self-hosted Qdrant vector store** activated whenever `QDRANT_URL` is configured.
+While the primary pipeline targets Google Gemini's managed `FileSearchStore`, the sink layer (`src/sinks/`) also supports an **optional, opt-in self-hosted Qdrant vector store + Groq Boost RAG engine** (`src/sinks/boost_rag.py`) selectable directly via the **Gemini | Boost** segmented toggle on `/demo`.
 
 ## Why Add a Self-Hosted Sink?
 

@@ -34,6 +34,8 @@ class Settings:
     embedding_provider: str = "gemini"
     embedding_model: str | None = None
     openrouter_api_key: str | None = None
+    groq_api_key: str | None = None
+    groq_model: str = "llama-3.3-70b-versatile"
 
 
 def resolve_writable_data_dir(preferred: Path) -> Path:
@@ -104,4 +106,6 @@ def load_settings(*, require_api_key: bool = True) -> Settings:
         ).strip()
         or None,
         openrouter_api_key=(os.getenv("OPENROUTER_API_KEY") or "").strip() or None,
+        groq_api_key=(os.getenv("GROQ_API_KEY") or "").strip() or None,
+        groq_model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip(),
     )

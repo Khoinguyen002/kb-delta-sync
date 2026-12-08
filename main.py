@@ -90,6 +90,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             embedding_provider=settings.embedding_provider,
             embedding_model=settings.embedding_model,
             openrouter_api_key=settings.openrouter_api_key,
+            groq_api_key=settings.groq_api_key,
+            groq_model=settings.groq_model,
         )
 
     if parsed.search_qdrant:
