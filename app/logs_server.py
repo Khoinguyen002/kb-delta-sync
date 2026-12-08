@@ -1179,7 +1179,7 @@ def create_app(
         chat_enabled = enable_local_chat
 
     store_display_name = os.getenv("GEMINI_STORE_DISPLAY_NAME", "kb-delta-sync-store").strip()
-    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
+    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip()
     qdrant_collection = os.getenv("QDRANT_COLLECTION", "kb_articles").strip()
     embedding_provider = os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower()

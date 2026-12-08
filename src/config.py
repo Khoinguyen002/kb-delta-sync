@@ -85,7 +85,7 @@ def load_settings(*, require_api_key: bool = True) -> Settings:
 
     return Settings(
         api_key=api_key,
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip(),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
         gemini_store_name=store_name,
         gemini_store_display_name=os.getenv(
             "GEMINI_STORE_DISPLAY_NAME", "kb-delta-sync-store"

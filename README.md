@@ -13,7 +13,7 @@ python main.py --ask "How do I add a YouTube video?"
 pytest -v                    # Run automated unit tests (15 tests)
 ```
 
-> **Note:** `API_KEY` and `GEMINI_API_KEY` both accept a **Google Gemini API key**. Default query model is `gemini-3.5-flash` (override via `GEMINI_MODEL`).
+> **Note:** `API_KEY` and `GEMINI_API_KEY` both accept a **Google Gemini API key**. Default query model is `gemini-3.5-flash-lite` (officially supported for File Search; override via `GEMINI_MODEL`).
 
 ## Docker & Daily Scheduled Job
 
@@ -33,7 +33,7 @@ docker run --rm -e API_KEY="$GEMINI_API_KEY" kb-delta-sync main.py
 
 ## Assistant Sanity Check (`"How do I add a YouTube video?"`)
 
-Google AI Studio's web UI currently does not expose API-created `FileSearchStore` resources (`fileSearchStores/*`) for interactive attachment. To verify the exact API-populated store (`fileSearchStores/kbdeltasyncstore-lj94owxqqnpu`) without manual UI upload, we query it live via `python main.py --ask "..."` or the local-only demo UI (`ENABLE_LOCAL_CHAT=true uvicorn app.logs_server:app --port 8080` → `/demo`):
+Google AI Studio's web UI currently does not expose API-created `FileSearchStore` resources (`fileSearchStores/*`) for interactive attachment. To verify the exact API-populated store (`fileSearchStores/kbdeltasyncstore-0416v9dk8yl4`) without manual UI upload, we query it live via `python main.py --ask "..."` or the demo UI (`/demo`):
 
 ![Assistant grounded reply with Article URL citations](docs/screenshot-assistant.png)
 

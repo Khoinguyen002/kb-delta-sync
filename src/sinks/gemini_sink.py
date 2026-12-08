@@ -89,14 +89,21 @@ class GeminiFileSearchSink:
         api_key: str,
         store_display_name: str,
         store_name: str | None = None,
-        model: str = "gemini-3.5-flash",
+        model: str = "gemini-3.5-flash-lite",
         chunk_max_words: int = 300,
         chunk_overlap_words: int = 50,
         poll_timeout_seconds: int = 120,
         poll_interval_seconds: float = 2.0,
+        request_timeout_ms: int = 35_000,
         client: Any | None = None,
     ) -> None:
-        self.client = client or genai.Client(api_key=api_key)
+        self.client = client or genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=request_timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=2),
+            ),
+        )
         self.store_display_name = store_display_name
         self.configured_store_name = store_name
         self.model = model
