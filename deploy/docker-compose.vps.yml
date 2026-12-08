@@ -7,9 +7,11 @@ services:
     container_name: kb-delta-sync-logs
     restart: unless-stopped
     entrypoint: ["uvicorn", "app.logs_server:app", "--host", "0.0.0.0", "--port", "8080"]
+    env_file:
+      - ../.env
     environment:
       DATA_DIR: /app/data
-      ENABLE_LOCAL_CHAT: "false"
+      ENABLE_LOCAL_CHAT: "${ENABLE_LOCAL_CHAT:-false}"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

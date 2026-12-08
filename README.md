@@ -24,7 +24,7 @@ docker run --rm -e API_KEY="$GEMINI_API_KEY" kb-delta-sync main.py
 
 `main.py` strips redundant leading `python`/`main.py` args, prints a full structured JSON + human summary to `stdout` (visible via `docker logs`), appends run history to `data/runs.jsonl`, and exits `0`. Production runs daily at `02:00 UTC` via `deploy/cron-daily-sync.sh` (`flock -n` concurrency lock, triggered by `systemd --user` timer or cron) alongside the read-only logs dashboard (`deploy/docker-compose.vps.yml`, `ENABLE_LOCAL_CHAT=false`).
 
-- **Daily Job Logs (Live):** https://kds.dounus.id.vn/logs (JSON API: https://kds.dounus.id.vn/api/logs).
+- **Daily Job Logs (Live, HTTP Basic Auth protected — viewer credentials included in submission email):** https://kds.dounus.id.vn/logs (JSON API: https://kds.dounus.id.vn/api/logs, Assistant Demo: https://kds.dounus.id.vn/demo).
 
 ## Chunking & Stateless Delta Strategy
 
@@ -39,5 +39,5 @@ Google AI Studio's web UI currently does not expose API-created `FileSearchStore
 
 ## What I Cut (Scope Prioritization)
 
-- **Public chat endpoint & rate-limiting:** Kept the VPS server strictly read-only (`/logs`, `/api/logs`, `/health`) and gated `/demo` behind `ENABLE_LOCAL_CHAT=false` to avoid exposing API quota publicly for zero rubric upside.
+- **Unauthenticated public chat:** Gated `/demo` and `/api/ask` behind `ENABLE_LOCAL_CHAT` (default `false`), Nginx HTTP Basic Auth, and an in-process per-minute rate limit to protect Gemini API quota.
 - **Secondary self-hosted Qdrant sink:** Deferred to keep Part 1 strictly inside the ~8h budget and preserve focused time for Part 2.

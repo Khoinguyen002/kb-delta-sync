@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import html
 import os
+import time
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -702,7 +704,7 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
 </head>
 <body>
   <div class="banner">
-    <span>Local-only test console querying the live API-populated Gemini File Search Store (disabled on public VPS deployment).</span>
+    <span>Auth-protected test console querying the live API-populated Gemini File Search Store.</span>
   </div>
   <header class="topbar">
     <div style="display:flex; align-items:center; gap:28px;">
@@ -1047,6 +1049,8 @@ def create_app(
 
     app = FastAPI(title="KB Delta Sync Logs", docs_url=None, redoc_url=None)
     cached_sink: dict[str, GeminiFileSearchSink | None] = {"instance": sink}
+    ask_timestamps: deque[float] = deque()
+    ask_rate_limit = max(1, int(os.getenv("ASK_RATE_LIMIT_PER_MIN", "20")))
 
     def _get_sink() -> GeminiFileSearchSink:
         if cached_sink["instance"] is None:
@@ -1101,6 +1105,15 @@ def create_app(
                 status_code=403,
                 detail="Assistant demo endpoint is disabled in read-only logs mode.",
             )
+        now = time.monotonic()
+        while ask_timestamps and now - ask_timestamps[0] >= 60.0:
+            ask_timestamps.popleft()
+        if len(ask_timestamps) >= ask_rate_limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Please wait a moment before asking again.",
+            )
+        ask_timestamps.append(now)
         try:
             res = _get_sink().ask(payload.question.strip())
         except Exception as exc:

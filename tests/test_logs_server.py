@@ -81,3 +81,13 @@ def test_local_demo_enabled_serves_ui_and_answers_grounded_question(tmp_path: Pa
     assert body["store_name"] == "fileSearchStores/demo-123"
     assert "Article URL:" in body["answer"]
     assert len(body["grounding_chunks"]) == 1
+
+
+def test_local_demo_rate_limit_enforced(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ASK_RATE_LIMIT_PER_MIN", "2")
+    app = create_app(data_dir=tmp_path, enable_local_chat=True, sink=_StubSink())  # type: ignore[arg-type]
+    client = TestClient(app)
+
+    assert client.post("/api/ask", json={"question": "First question?"}).status_code == 200
+    assert client.post("/api/ask", json={"question": "Second question?"}).status_code == 200
+    assert client.post("/api/ask", json={"question": "Third question?"}).status_code == 429
