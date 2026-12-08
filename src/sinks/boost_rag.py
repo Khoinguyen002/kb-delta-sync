@@ -11,7 +11,7 @@ import httpx
 from src.prompts import SYSTEM_PROMPT
 from src.sinks.qdrant_sink import QdrantSearchHit, QdrantSink
 
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
