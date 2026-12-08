@@ -96,3 +96,29 @@ def test_boost_rag_engine_handles_empty_retrieval_without_calling_groq() -> None
     assert called["groq"] is False
     assert res.grounding_chunks == []
     assert "couldn't find" in res.answer.lower()
+
+
+def test_enforce_reply_constraints_caps_bullets_and_deduplicates_citations() -> None:
+    from src.sinks.boost_rag import enforce_reply_constraints
+
+    messy = (
+        "- Step 1: Go to Files/Assets.\n"
+        "- Step 2: Fill in:\n"
+        "  - Name – optional label.\n"
+        "  - URL – paste YouTube link.\n"
+        "- Step 3: Preview orientation.\n"
+        "- Step 4: Click Save.\n"
+        "- Step 5: Assign to screen.\n"
+        "- Step 6: Extra bullet that should be trimmed.\n\n"
+        "**Article URLs:**\n"
+        "- https://support.optisigns.com/hc/en-us/articles/360051014713\n"
+        "- https://support.optisigns.com/hc/en-us/articles/360051014713 (Deploying)\n"
+    )
+    cleaned = enforce_reply_constraints(messy, [])
+    bullets = [line for line in cleaned.splitlines() if line.startswith("- ")]
+    cites = [line for line in cleaned.splitlines() if line.startswith("Article URL: ")]
+
+    assert len(bullets) == 5
+    assert "Step 6" not in cleaned
+    assert "Name – optional label." in bullets[1]
+    assert cites == ["Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713"]

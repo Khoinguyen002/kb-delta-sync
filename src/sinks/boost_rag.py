@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 
@@ -26,6 +27,82 @@ class BoostAskResult:
     retrieval_ms: int
     generation_ms: int
     latency_ms: int
+
+
+URL_EXTRACT_RE = re.compile(r"https?://[^\s)<>]+")
+BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s+(.*)$")
+
+
+def enforce_reply_constraints(answer: str, retrieved_urls: list[str]) -> str:
+    """Enforce verbatim OptiBot constraints (<= 5 flat bullets, 1-3 unique `Article URL:` lines)."""
+    raw_lines = answer.replace("\r\n", "\n").splitlines()
+    body_lines: list[str] = []
+    cited_urls: list[str] = []
+    in_citation_block = False
+
+    def _record_url(url: str) -> None:
+        clean = url.rstrip(".,;!?)]")
+        if clean and clean not in cited_urls and len(cited_urls) < 3:
+            cited_urls.append(clean)
+
+    for line in raw_lines:
+        stripped = line.strip()
+        if not stripped:
+            if not in_citation_block and body_lines and body_lines[-1] != "":
+                body_lines.append("")
+            continue
+
+        if re.match(r"^(?:\*\*)?Article URLs?:(?:\*\*)?", stripped, re.IGNORECASE):
+            in_citation_block = True
+            for u in URL_EXTRACT_RE.findall(stripped):
+                _record_url(u)
+            continue
+
+        if in_citation_block:
+            urls = URL_EXTRACT_RE.findall(stripped)
+            if urls:
+                for u in urls:
+                    _record_url(u)
+                continue
+            in_citation_block = False
+
+        # Merge indented sub-bullets into their parent bullet so flat bullet count stays <= 5
+        is_indented_sub = (line.startswith("  ") or line.startswith("\t")) and bool(
+            BULLET_LINE_RE.match(line)
+        )
+        if is_indented_sub and body_lines and body_lines[-1].startswith("- "):
+            sub_match = BULLET_LINE_RE.match(line)
+            assert sub_match is not None
+            body_lines[-1] = body_lines[-1].rstrip(":") + "; " + sub_match.group(1).strip()
+            continue
+
+        b_match = BULLET_LINE_RE.match(line)
+        if b_match:
+            body_lines.append(f"- {b_match.group(1).strip()}")
+        else:
+            body_lines.append(stripped)
+
+    # Cap total bullet lines at 5
+    capped: list[str] = []
+    bullet_count = 0
+    for item in body_lines:
+        if item.startswith("- "):
+            if bullet_count >= 5:
+                continue
+            bullet_count += 1
+        capped.append(item)
+
+    if not cited_urls:
+        for url in retrieved_urls:
+            _record_url(url)
+            if len(cited_urls) >= 3:
+                break
+
+    text_body = "\n".join(capped).strip()
+    if cited_urls:
+        cite_block = "\n".join(f"Article URL: {u}" for u in cited_urls)
+        return f"{text_body}\n\n{cite_block}".strip()
+    return text_body
 
 
 def _format_context(hits: list[QdrantSearchHit]) -> str:
@@ -81,7 +158,8 @@ class BoostRagEngine:
         context_str = _format_context(hits)
         user_content = (
             "Answer the user question using ONLY the retrieved Help Center documentation below. "
-            "Follow all system instructions strictly, including the exact `Article URL:` citation format.\n\n"
+            "Follow all system instructions strictly: use at most 5 flat bullet points (no nested sub-bullets), "
+            "and end with 1 to 3 unique lines formatted strictly as `Article URL: <url>` (no duplicate URLs).\n\n"
             f"Retrieved Documentation:\n{context_str}\n\n"
             f"User Question: {question}"
         )
@@ -114,9 +192,13 @@ class BoostRagEngine:
 
         generation_ms = int((time.monotonic() - t_gen0) * 1000)
         choices = data.get("choices") or []
-        answer_text = ""
+        raw_answer = ""
         if choices:
-            answer_text = str(choices[0].get("message", {}).get("content") or "").strip()
+            raw_answer = str(choices[0].get("message", {}).get("content") or "").strip()
+        answer_text = enforce_reply_constraints(
+            raw_answer,
+            [hit.article_url for hit in hits if hit.article_url],
+        )
 
         chunks_payload: list[dict[str, object]] = [
             {

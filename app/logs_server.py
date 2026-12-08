@@ -462,7 +462,7 @@ def _render_demo_html(
       font-size: 12.5px;
     }}
     .meta-label {{ color: var(--text-secondary); flex-shrink: 0; }}
-    .meta-val {{ color: var(--text-primary); text-align: right; word-break: break-all; }}
+    .meta-val {{ color: var(--text-primary); text-align: right; overflow-wrap: anywhere; word-break: normal; }}
     .prompt-box {{
       margin-top: 10px;
       padding: 13px 14px;
