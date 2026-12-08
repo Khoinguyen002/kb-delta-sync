@@ -391,13 +391,13 @@ def _render_demo_html(
     boost_enabled: bool,
     groq_model: str,
     qdrant_collection: str,
-    boost_chunk_label: str,
+    boost_embedder_label: str,
 ) -> str:
     safe_store = html.escape(store_display_name)
     safe_gemini_model = html.escape(gemini_model)
     safe_groq_model = html.escape(groq_model)
     safe_collection = html.escape(qdrant_collection)
-    safe_boost_chunk = html.escape(boost_chunk_label)
+    safe_boost_embedder = html.escape(boost_embedder_label)
     safe_prompt = html.escape(SYSTEM_PROMPT)
     boost_disabled_attr = "" if boost_enabled else ' disabled title="Configure QDRANT_URL and GROQ_API_KEY to enable Boost mode"'
 
@@ -802,6 +802,10 @@ def _render_demo_html(
         <span class="meta-label">Chunking Strategy</span>
         <span class="meta-val mono" id="chunk-val">300 words / 50 overlap</span>
       </div>
+      <div class="meta-row">
+        <span class="meta-label">Embeddings</span>
+        <span class="meta-val mono" id="embed-val">Managed (Gemini)</span>
+      </div>
       <div style="margin-top:14px; font-size:12px; color:var(--text-secondary); font-weight:600;">
         Verbatim System Prompt
       </div>
@@ -864,6 +868,7 @@ def _render_demo_html(
     const storeIdEl = document.getElementById("store-id-val");
     const modelVal = document.getElementById("model-val");
     const chunkVal = document.getElementById("chunk-val");
+    const embedVal = document.getElementById("embed-val");
     const chatSub = document.getElementById("chat-sub");
     const modeGeminiBtn = document.getElementById("mode-gemini");
     const modeBoostBtn = document.getElementById("mode-boost");
@@ -873,7 +878,7 @@ def _render_demo_html(
     const GEMINI_MODEL = '{safe_gemini_model}';
     const GROQ_MODEL = '{safe_groq_model}';
     const QDRANT_COLLECTION = 'qdrant://{safe_collection}';
-    const BOOST_CHUNK_LABEL = '{safe_boost_chunk}';
+    const BOOST_EMBEDDER_LABEL = '{safe_boost_embedder}';
 
     let activeMode = "gemini";
     let resolvedGeminiStore = GEMINI_STORE_DISPLAY;
@@ -887,13 +892,15 @@ def _render_demo_html(
         backendVal.textContent = "Qdrant + Groq (Boost)";
         storeIdEl.textContent = QDRANT_COLLECTION;
         modelVal.textContent = GROQ_MODEL;
-        chunkVal.textContent = BOOST_CHUNK_LABEL;
+        chunkVal.textContent = "Custom heading-aware (Python)";
+        embedVal.textContent = BOOST_EMBEDDER_LABEL;
         chatSub.textContent = "Self-hosted Qdrant retrieval + Groq low-latency inference";
       }} else {{
         backendVal.textContent = "Gemini File Search";
         storeIdEl.textContent = resolvedGeminiStore;
         modelVal.textContent = GEMINI_MODEL;
         chunkVal.textContent = "300 words / 50 overlap";
+        embedVal.textContent = "Managed (Gemini)";
         chatSub.textContent = "Grounded strictly on API-uploaded Help Center docs";
       }}
     }}
@@ -1107,7 +1114,13 @@ def _render_demo_html(
           headers: {{ "Content-Type": "application/json" }},
           body: JSON.stringify({{ question, mode: reqMode }}),
         }});
-        const data = await res.json();
+        const rawBody = await res.text();
+        let data = null;
+        try {{
+          data = JSON.parse(rawBody);
+        }} catch {{
+          throw new Error(`HTTP ${{res.status}} — upstream timeout or non-JSON response`);
+        }}
         if (!res.ok) {{
           throw new Error(data.detail || `HTTP ${{res.status}}`);
         }}
@@ -1170,10 +1183,10 @@ def create_app(
     groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip()
     qdrant_collection = os.getenv("QDRANT_COLLECTION", "kb_articles").strip()
     embedding_provider = os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower()
-    boost_chunk_label = (
-        "Heading-aware (1536d OpenRouter)"
+    boost_embedder_label = (
+        "text-embedding-3-small (1536d)"
         if embedding_provider == "openrouter"
-        else "Heading-aware (768d Gemini)"
+        else "gemini-embedding-001 (768d)"
     )
     boost_configured = boost_engine is not None or bool(
         (os.getenv("QDRANT_URL") or "").strip() and (os.getenv("GROQ_API_KEY") or "").strip()
@@ -1269,7 +1282,7 @@ def create_app(
                 boost_enabled=boost_configured,
                 groq_model=groq_model,
                 qdrant_collection=qdrant_collection,
-                boost_chunk_label=boost_chunk_label,
+                boost_embedder_label=boost_embedder_label,
             )
         )
 
