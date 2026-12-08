@@ -37,7 +37,7 @@ Google AI Studio's web UI currently does not expose API-created `FileSearchStore
 
 ![Assistant grounded reply with Article URL citations](docs/screenshot-assistant.png)
 
-## What I Cut (Scope Prioritization)
+## What I Cut & Optional Extra Credit
 
 - **Unauthenticated public chat:** Gated `/demo` and `/api/ask` behind `ENABLE_LOCAL_CHAT` (default `false`), Nginx HTTP Basic Auth, and an in-process per-minute rate limit to protect Gemini API quota.
-- **Secondary self-hosted Qdrant sink:** Deferred to keep Part 1 strictly inside the ~8h budget and preserve focused time for Part 2.
+- **Self-hosted Qdrant sink (Extra Credit):** Implemented as an opt-in secondary sink (`QDRANT_URL`) with heading-aware chunking and atomic UUIDv5 upserts; kept disabled in default runs so core stays lean — see [docs/EXTRA_CREDIT.md](docs/EXTRA_CREDIT.md).

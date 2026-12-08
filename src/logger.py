@@ -71,6 +71,14 @@ def print_run_summary(result: SyncResult, *, log_path: Path | None = None) -> No
         f"remote_store_stats:        active_documents={result.store_active_documents}, "
         f"size_bytes={result.store_size_bytes}"
     )
+    if result.qdrant is not None:
+        q = result.qdrant
+        print(
+            f"qdrant_extra_credit:       collection={q.get('collection')}, "
+            f"added={q.get('added')}, updated={q.get('updated')}, skipped={q.get('skipped')}, "
+            f"failed={q.get('failed')}, chunks_embedded={q.get('chunks_embedded')}, "
+            f"points_count={q.get('points_count')}"
+        )
     if log_path is not None:
         print(f"log_file:                  {log_path}")
     if result.errors:

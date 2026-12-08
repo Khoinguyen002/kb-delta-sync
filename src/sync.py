@@ -15,6 +15,7 @@ from src.logger import append_run_log, print_run_summary
 from src.models import CleanedArticle, SyncResult
 from src.scraper import scrape_articles
 from src.sinks.gemini_sink import GeminiFileSearchSink
+from src.sinks.qdrant_sink import BatchEmbedder, QdrantSink
 
 
 def write_markdown_files(articles: list[CleanedArticle], articles_dir: Path) -> dict[str, Path]:
@@ -32,6 +33,7 @@ def run_sync(
     settings: Settings,
     *,
     sink: GeminiFileSearchSink | None = None,
+    qdrant_sink: QdrantSink | None = None,
     dry_run: bool = False,
     articles_override: list[CleanedArticle] | None = None,
 ) -> SyncResult:
@@ -140,6 +142,38 @@ def run_sync(
     except Exception as exc:  # noqa: BLE001
         errors.append(f"store_stats: {exc}")
 
+    # Optional Milestone 2 Extra Credit: dual-sync into self-hosted Qdrant when configured
+    qdrant_summary: dict[str, object] | None = None
+    active_qdrant = qdrant_sink
+    created_qdrant = False
+    if active_qdrant is None and settings.qdrant_url:
+        embedder = BatchEmbedder(
+            provider=settings.embedding_provider,
+            gemini_api_key=settings.api_key,
+            openrouter_api_key=settings.openrouter_api_key or "",
+            model=settings.embedding_model,
+        )
+        active_qdrant = QdrantSink(
+            qdrant_url=settings.qdrant_url,
+            collection=settings.qdrant_collection,
+            api_key=settings.qdrant_api_key,
+            embedder=embedder,
+        )
+        created_qdrant = True
+
+    if active_qdrant is not None:
+        try:
+            q_stats = active_qdrant.sync_articles(cleaned_articles, dry_run=dry_run)
+            qdrant_summary = q_stats.to_dict()
+            errors.extend(q_stats.errors)
+        except Exception as exc:  # noqa: BLE001
+            msg = f"qdrant_sync: {exc}"
+            errors.append(msg)
+            print(f"[ERROR] {msg}", file=sys.stderr)
+        finally:
+            if created_qdrant:
+                active_qdrant.close()
+
     duration = time.monotonic() - t0
     finished_at = datetime.now(UTC).isoformat()
 
@@ -172,6 +206,7 @@ def run_sync(
         store_active_documents=active_count,
         store_size_bytes=size_bytes,
         errors=errors,
+        qdrant=qdrant_summary,
     )
 
     log_path: Path | None = None

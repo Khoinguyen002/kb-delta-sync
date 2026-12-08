@@ -16,8 +16,33 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - ../data:/app/data:ro
+    networks:
+      - kb-internal
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
       interval: 30s
       timeout: 5s
       retries: 3
+
+  # Optional Extra Credit (Milestone 2): Self-hosted Qdrant on internal Docker network ONLY.
+  # Never binds to 0.0.0.0:6333 — reachable only inside the Docker network (`http://qdrant:6333`).
+  # Enable with: docker compose --profile qdrant -f deploy/docker-compose.vps.yml up -d
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    container_name: kb-delta-sync-qdrant
+    profiles: ["qdrant"]
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY:-change-me-strong-secret}"
+    volumes:
+      - qdrant-storage:/qdrant/storage
+    networks:
+      - kb-internal
+
+networks:
+  kb-internal:
+    name: kb-delta-sync-net
+    driver: bridge
+
+volumes:
+  qdrant-storage:

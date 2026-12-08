@@ -85,9 +85,10 @@ class SyncResult:
     store_active_documents: int | None
     store_size_bytes: int | None
     errors: list[str] = field(default_factory=list)
+    qdrant: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "run_id": self.run_id,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -108,3 +109,6 @@ class SyncResult:
             "store_size_bytes": self.store_size_bytes,
             "errors": self.errors,
         }
+        if self.qdrant is not None:
+            payload["qdrant"] = self.qdrant
+        return payload

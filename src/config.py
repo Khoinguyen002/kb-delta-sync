@@ -28,6 +28,12 @@ class Settings:
     data_dir: Path
     enable_local_chat: bool
     upload_poll_timeout_seconds: int = 120
+    qdrant_url: str | None = None
+    qdrant_api_key: str | None = None
+    qdrant_collection: str = "kb_articles"
+    embedding_provider: str = "gemini"
+    embedding_model: str | None = None
+    openrouter_api_key: str | None = None
 
 
 def resolve_writable_data_dir(preferred: Path) -> Path:
@@ -89,4 +95,13 @@ def load_settings(*, require_api_key: bool = True) -> Settings:
         chunk_overlap_words=chunk_overlap_words,
         data_dir=data_dir,
         enable_local_chat=enable_local_chat,
+        qdrant_url=(os.getenv("QDRANT_URL") or "").strip() or None,
+        qdrant_api_key=(os.getenv("QDRANT_API_KEY") or "").strip() or None,
+        qdrant_collection=os.getenv("QDRANT_COLLECTION", "kb_articles").strip(),
+        embedding_provider=os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower(),
+        embedding_model=(
+            os.getenv("EMBEDDING_MODEL") or os.getenv("OPENROUTER_EMBEDDING_MODEL") or ""
+        ).strip()
+        or None,
+        openrouter_api_key=(os.getenv("OPENROUTER_API_KEY") or "").strip() or None,
     )

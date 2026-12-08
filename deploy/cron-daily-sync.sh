@@ -19,9 +19,10 @@ fi
 
 {
   echo "=== $(date -u +"%Y-%m-%dT%H:%M:%SZ") Starting daily delta sync ==="
-  docker run --rm \
-    --env-file "${ENV_FILE}" \
-    -v "${DATA_DIR}:/app/data" \
-    "${IMAGE_NAME}"
+  DOCKER_ARGS=(--rm --env-file "${ENV_FILE}" -v "${DATA_DIR}:/app/data")
+  if [[ -n "${DOCKER_NETWORK:-}" ]]; then
+    DOCKER_ARGS+=(--network "${DOCKER_NETWORK}")
+  fi
+  docker run "${DOCKER_ARGS[@]}" "${IMAGE_NAME}"
   echo "=== $(date -u +"%Y-%m-%dT%H:%M:%SZ") Finished daily delta sync ==="
 } >> "${CRON_LOG}" 2>&1

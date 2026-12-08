@@ -14,6 +14,7 @@ from collections.abc import Sequence
 
 from src.config import Settings, load_settings
 from src.sinks.gemini_sink import GeminiFileSearchSink
+from src.sinks.qdrant_sink import BatchEmbedder, QdrantSink
 from src.sync import run_sync
 
 LEADING_ENTRYPOINT_TOKENS = frozenset({"python", "python3", "main.py", "./main.py", "/app/main.py"})
@@ -37,6 +38,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help='Run a grounded sanity query against the File Search Store (e.g. "How do I add a YouTube video?").',
+    )
+    parser.add_argument(
+        "--search-qdrant",
+        type=str,
+        default=None,
+        help="Run semantic vector search against the optional self-hosted Qdrant collection (requires QDRANT_URL).",
     )
     parser.add_argument(
         "--dry-run",
@@ -77,7 +84,43 @@ def main(argv: Sequence[str] | None = None) -> int:
             data_dir=settings.data_dir,
             enable_local_chat=settings.enable_local_chat,
             upload_poll_timeout_seconds=settings.upload_poll_timeout_seconds,
+            qdrant_url=settings.qdrant_url,
+            qdrant_api_key=settings.qdrant_api_key,
+            qdrant_collection=settings.qdrant_collection,
+            embedding_provider=settings.embedding_provider,
+            embedding_model=settings.embedding_model,
+            openrouter_api_key=settings.openrouter_api_key,
         )
+
+    if parsed.search_qdrant:
+        if not settings.qdrant_url:
+            print("[ERROR] Set QDRANT_URL in environment to query self-hosted Qdrant.", file=sys.stderr)
+            return 1
+        embedder = BatchEmbedder(
+            provider=settings.embedding_provider,
+            gemini_api_key=settings.api_key,
+            openrouter_api_key=settings.openrouter_api_key or "",
+            model=settings.embedding_model,
+        )
+        qsink = QdrantSink(
+            qdrant_url=settings.qdrant_url,
+            collection=settings.qdrant_collection,
+            api_key=settings.qdrant_api_key,
+            embedder=embedder,
+        )
+        try:
+            hits = qsink.search(parsed.search_qdrant, top_k=5)
+        finally:
+            qsink.close()
+        print("=== QDRANT SEMANTIC SEARCH HITS ===")
+        print(f"collection: {settings.qdrant_collection}")
+        print(f"query:      {parsed.search_qdrant}\n")
+        for idx, hit in enumerate(hits, start=1):
+            print(f"[{idx}] score={hit.score:.4f} | {hit.heading_path}")
+            print(f"    Article URL: {hit.article_url}")
+            snippet = " ".join(hit.text.splitlines()[:4])[:180]
+            print(f"    {snippet}...\n")
+        return 0
 
     if parsed.ask:
         sink = GeminiFileSearchSink(
