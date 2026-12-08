@@ -391,11 +391,13 @@ def _render_demo_html(
     boost_enabled: bool,
     groq_model: str,
     qdrant_collection: str,
+    boost_chunk_label: str,
 ) -> str:
     safe_store = html.escape(store_display_name)
     safe_gemini_model = html.escape(gemini_model)
     safe_groq_model = html.escape(groq_model)
     safe_collection = html.escape(qdrant_collection)
+    safe_boost_chunk = html.escape(boost_chunk_label)
     safe_prompt = html.escape(SYSTEM_PROMPT)
     boost_disabled_attr = "" if boost_enabled else ' disabled title="Configure QDRANT_URL and GROQ_API_KEY to enable Boost mode"'
 
@@ -871,6 +873,7 @@ def _render_demo_html(
     const GEMINI_MODEL = '{safe_gemini_model}';
     const GROQ_MODEL = '{safe_groq_model}';
     const QDRANT_COLLECTION = 'qdrant://{safe_collection}';
+    const BOOST_CHUNK_LABEL = '{safe_boost_chunk}';
 
     let activeMode = "gemini";
     let resolvedGeminiStore = GEMINI_STORE_DISPLAY;
@@ -884,7 +887,7 @@ def _render_demo_html(
         backendVal.textContent = "Qdrant + Groq (Boost)";
         storeIdEl.textContent = QDRANT_COLLECTION;
         modelVal.textContent = GROQ_MODEL;
-        chunkVal.textContent = "Heading-aware (768d Cosine)";
+        chunkVal.textContent = BOOST_CHUNK_LABEL;
         chatSub.textContent = "Self-hosted Qdrant retrieval + Groq low-latency inference";
       }} else {{
         backendVal.textContent = "Gemini File Search";
@@ -1166,6 +1169,12 @@ def create_app(
     gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
     groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip()
     qdrant_collection = os.getenv("QDRANT_COLLECTION", "kb_articles").strip()
+    embedding_provider = os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower()
+    boost_chunk_label = (
+        "Heading-aware (1536d OpenRouter)"
+        if embedding_provider == "openrouter"
+        else "Heading-aware (768d Gemini)"
+    )
     boost_configured = boost_engine is not None or bool(
         (os.getenv("QDRANT_URL") or "").strip() and (os.getenv("GROQ_API_KEY") or "").strip()
     )
@@ -1260,6 +1269,7 @@ def create_app(
                 boost_enabled=boost_configured,
                 groq_model=groq_model,
                 qdrant_collection=qdrant_collection,
+                boost_chunk_label=boost_chunk_label,
             )
         )
 
