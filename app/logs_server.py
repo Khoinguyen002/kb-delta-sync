@@ -1191,11 +1191,16 @@ def create_app(
 
     def _get_boost_engine() -> BoostRagEngine:
         if cached_boost["instance"] is None:
-            settings = load_settings(require_api_key=True)
+            settings = load_settings(require_api_key=False)
             if not settings.qdrant_url or not settings.groq_api_key:
                 raise HTTPException(
                     status_code=503,
                     detail="Boost mode requires QDRANT_URL and GROQ_API_KEY to be configured.",
+                )
+            if settings.embedding_provider == "gemini" and not settings.api_key:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Boost mode requires GEMINI_API_KEY for Gemini query embeddings.",
                 )
             embedder = BatchEmbedder(
                 provider=settings.embedding_provider,

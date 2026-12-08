@@ -133,6 +133,8 @@ def test_local_demo_supports_gemini_and_boost_modes(tmp_path: Path) -> None:
 def test_boost_mode_returns_503_when_unconfigured(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("QDRANT_URL", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
     app = create_app(
         data_dir=tmp_path,
         enable_local_chat=True,
