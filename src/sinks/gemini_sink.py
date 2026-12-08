@@ -14,6 +14,7 @@ from google.genai import types
 
 from src.models import CleanedArticle, RemoteDocument
 from src.prompts import SYSTEM_PROMPT
+from src.sinks.boost_rag import URL_EXTRACT_RE, enforce_reply_constraints
 
 PAGE_SIZE = 20  # Gemini API maximum pageSize for File Search list endpoints
 
@@ -289,23 +290,34 @@ class GeminiFileSearchSink:
         )
 
         chunks: list[dict[str, str]] = []
+        fallback_urls: list[str] = []
         candidates = getattr(response, "candidates", None) or []
         if candidates:
             gm = getattr(candidates[0], "grounding_metadata", None)
             for chunk in getattr(gm, "grounding_chunks", None) or []:
                 ctx = getattr(chunk, "retrieved_context", None)
                 if ctx is not None:
+                    raw_text = str(getattr(ctx, "text", "") or "")
+                    uri = str(getattr(ctx, "uri", "") or "")
+                    if uri:
+                        fallback_urls.append(uri)
+                    for m_url in URL_EXTRACT_RE.findall(raw_text):
+                        if "/hc/" in m_url and "/articles/" in m_url:
+                            fallback_urls.append(m_url)
                     chunks.append(
                         {
                             "title": str(getattr(ctx, "title", "") or ""),
-                            "uri": str(getattr(ctx, "uri", "") or ""),
-                            "text": str(getattr(ctx, "text", "") or "")[:240],
+                            "uri": uri,
+                            "text": raw_text[:240],
                         }
                     )
 
+        raw_answer = (getattr(response, "text", None) or "").strip()
+        answer = enforce_reply_constraints(raw_answer, fallback_urls)
+
         return AskResult(
             question=question,
-            answer=(getattr(response, "text", None) or "").strip(),
+            answer=answer,
             model=self.model,
             store_name=target,
             grounding_chunks=chunks,
