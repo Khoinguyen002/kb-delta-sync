@@ -68,6 +68,8 @@ def test_custom_rag_engine_injects_verbatim_prompt_and_returns_scores() -> None:
     payload = captured["payload"]
     assert isinstance(payload, dict)
     assert payload["model"] == "openai/gpt-oss-120b"
+    assert payload["max_completion_tokens"] == 1024
+    assert payload["reasoning_effort"] == "low"
     assert payload["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
     assert "360051014713" in payload["messages"][1]["content"]
 
@@ -121,3 +123,12 @@ def test_enforce_reply_constraints_caps_bullets_and_deduplicates_citations() -> 
     assert "Name – optional label; URL – paste YouTube link." in bullets[1]
     assert ".; " not in bullets[1]
     assert cites == ["Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713"]
+
+
+def test_enforce_reply_constraints_adds_fallback_when_body_empty() -> None:
+    cleaned = enforce_reply_constraints(
+        "",
+        ["https://support.optisigns.com/hc/en-us/articles/360051014713"],
+    )
+    assert cleaned.startswith("Here are the most relevant Help Center articles")
+    assert "Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713" in cleaned

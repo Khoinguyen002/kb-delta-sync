@@ -10,7 +10,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 python main.py               # Scrape 50 articles -> data/articles/<slug>.md -> delta sync
 python main.py --ask "How do I add a YouTube video?"
-pytest -v                    # Run automated unit tests (25 tests)
+pytest -v                    # Run automated unit tests (26 tests)
 ```
 
 > **Note:** `API_KEY` and `GEMINI_API_KEY` both accept a **Google Gemini API key**. Default query model is `gemini-3.5-flash-lite` (officially supported for File Search; override via `GEMINI_MODEL`).

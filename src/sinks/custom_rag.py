@@ -103,6 +103,8 @@ def enforce_reply_constraints(answer: str, retrieved_urls: list[str]) -> str:
                 break
 
     text_body = "\n".join(capped).strip()
+    if not text_body and cited_urls:
+        text_body = "Here are the most relevant Help Center articles for your question:"
     if cited_urls:
         cite_block = "\n".join(f"Article URL: {u}" for u in cited_urls)
         return f"{text_body}\n\n{cite_block}".strip()
@@ -171,6 +173,17 @@ class CustomRagEngine:
         t_gen0 = time.monotonic()
         owned = self._http_client is None
         client = self._http_client or httpx.Client(timeout=httpx.Timeout(25.0, connect=10.0))
+        groq_payload: dict[str, object] = {
+            "model": self.groq_model,
+            "temperature": 0.1,
+            "max_completion_tokens": 1024,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+        }
+        if "gpt-oss" in self.groq_model.lower():
+            groq_payload["reasoning_effort"] = "low"
         try:
             resp = client.post(
                 GROQ_CHAT_URL,
@@ -178,15 +191,7 @@ class CustomRagEngine:
                     "Authorization": f"Bearer {self.groq_api_key}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "model": self.groq_model,
-                    "temperature": 0.1,
-                    "max_tokens": 512,
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": user_content},
-                    ],
-                },
+                json=groq_payload,
             )
             resp.raise_for_status()
             data = resp.json()
