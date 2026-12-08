@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local secrets & runtime data
+.env
+.env.*
+!.env.sample
+data/
+cron.log
+
+# Internal planning & throwaway spikes
+PLAN.md
+scripts/spike_*
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/

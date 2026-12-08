@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kb-delta-sync"
+version = "0.1.0"
+description = "Incremental Knowledge Base scraper, Markdown normalizer, and API vector-store delta sync pipeline"
+requires-python = ">=3.12"
+dependencies = [
+    "google-genai>=1.50.0",
+    "httpx>=0.28.0",
+    "beautifulsoup4>=4.12.3",
+    "markdownify>=1.1.0",
+    "python-dotenv>=1.0.1",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+]
+qdrant = [
+    "qdrant-client>=1.13.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["src*", "app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
