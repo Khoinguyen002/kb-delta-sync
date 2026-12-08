@@ -1,4 +1,4 @@
-"""Read-only daily job logs server and auth-gated assistant demo (Gemini + Boost Qdrant/Groq).
+"""Read-only daily job logs server and auth-gated assistant demo (Managed vs Self-Hosted RAG).
 
 Public deployments keep ENABLE_LOCAL_CHAT=false by default unless explicitly opted in
 behind authentication (e.g. Nginx HTTP Basic Auth) with per-minute rate limiting.
@@ -24,7 +24,7 @@ from app.design_tokens import DESIGN_TOKENS_CSS, GOOGLE_FONTS_LINK
 from src.config import load_settings
 from src.logger import read_run_logs
 from src.prompts import SYSTEM_PROMPT
-from src.sinks.boost_rag import DEFAULT_GROQ_MODEL, BoostRagEngine
+from src.sinks.custom_rag import DEFAULT_GROQ_MODEL, CustomRagEngine
 from src.sinks.gemini_sink import GeminiFileSearchSink
 from src.sinks.qdrant_sink import BatchEmbedder, QdrantSink
 
@@ -53,9 +53,13 @@ OPTIBOT_MARK_SVG = (
     "</svg>"
 )
 
-BOLT_SVG = (
-    '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
-    '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>'
+# Clean geometric stack icon representing self-hosted vector pipeline
+STACK_SVG = (
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<polygon points="12 2 2 7 12 12 22 7 12 2"/>'
+    '<polyline points="2 12 12 17 22 12"/>'
+    '<polyline points="2 17 12 22 22 17"/></svg>'
 )
 
 FAVICON_DATA_URI = "data:image/svg+xml," + quote(
@@ -69,7 +73,7 @@ FAVICON_DATA_URI = "data:image/svg+xml," + quote(
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=500)
-    mode: Literal["gemini", "boost"] = "gemini"
+    mode: Literal["managed", "self_hosted"] = "managed"
 
 
 def _format_bytes(num_bytes: Any) -> str:
@@ -388,25 +392,29 @@ def _render_demo_html(
     store_display_name: str,
     gemini_model: str,
     *,
-    boost_enabled: bool,
+    self_hosted_enabled: bool,
     groq_model: str,
     qdrant_collection: str,
-    boost_embedder_label: str,
+    self_hosted_embedder_label: str,
 ) -> str:
     safe_store = html.escape(store_display_name)
     safe_gemini_model = html.escape(gemini_model)
     safe_groq_model = html.escape(groq_model)
     safe_collection = html.escape(qdrant_collection)
-    safe_boost_embedder = html.escape(boost_embedder_label)
+    safe_embedder = html.escape(self_hosted_embedder_label)
     safe_prompt = html.escape(SYSTEM_PROMPT)
-    boost_disabled_attr = "" if boost_enabled else ' disabled title="Configure QDRANT_URL and GROQ_API_KEY to enable Boost mode"'
+    sh_disabled_attr = (
+        ""
+        if self_hosted_enabled
+        else ' disabled title="Configure QDRANT_URL and GROQ_API_KEY to enable Self-Hosted RAG mode"'
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OptiBot — File Search &amp; Boost RAG Demo</title>
+  <title>OptiBot — Managed vs Self-Hosted RAG Demo</title>
   <link rel="icon" href="{FAVICON_DATA_URI}" />
   {GOOGLE_FONTS_LINK}
   <style>
@@ -532,7 +540,7 @@ def _render_demo_html(
     .mode-btn {{
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
       border: none;
       background: transparent;
       color: var(--text-secondary);
@@ -552,7 +560,7 @@ def _render_demo_html(
       color: var(--text-primary);
       font-weight: 600;
     }}
-    .mode-btn.boost.active {{
+    .mode-btn.self-hosted.active {{
       background: var(--accent-primary);
       color: var(--text-on-accent);
     }}
@@ -765,7 +773,7 @@ def _render_demo_html(
 </head>
 <body>
   <div class="banner">
-    <span>Auth-protected test console comparing managed Gemini File Search against self-hosted Qdrant + Groq Boost RAG.</span>
+    <span>Auth-protected test console comparing Managed Gemini File Search with an equivalent Self-Hosted RAG pipeline (Qdrant + Groq).</span>
   </div>
   <header class="topbar">
     <div style="display:flex; align-items:center; gap:28px;">
@@ -782,13 +790,13 @@ def _render_demo_html(
 
   <main class="layout">
     <aside class="info-card">
-      <h2 class="info-title">API Grounding Context</h2>
+      <h2 class="info-title">RAG Pipeline Context</h2>
       <p class="info-copy" id="context-desc">
-        Google AI Studio's web UI does not expose API-created <code>FileSearchStore</code> resources. Toggle between managed Gemini File Search and self-hosted Qdrant + Groq Boost RAG.
+        Google AI Studio's web UI does not expose API-created <code>FileSearchStore</code> resources. Switch between <strong>Managed</strong> (Gemini File Search) and <strong>Self-Hosted</strong> (custom Python chunker + Qdrant + Groq) to compare both retrieval architectures side by side.
       </p>
       <div class="meta-row">
-        <span class="meta-label">Backend</span>
-        <span class="meta-val mono" id="backend-val">Gemini File Search</span>
+        <span class="meta-label">Architecture</span>
+        <span class="meta-val mono" id="backend-val">Managed (Gemini File Search)</span>
       </div>
       <div class="meta-row">
         <span class="meta-label">Store / Collection</span>
@@ -818,12 +826,12 @@ def _render_demo_html(
           <span class="bot-avatar">{OPTIBOT_MARK_SVG}</span>
           <div>
             <div class="chat-name">OptiBot</div>
-            <div class="chat-sub" id="chat-sub">Grounded strictly on API-uploaded Help Center docs</div>
+            <div class="chat-sub" id="chat-sub">Managed Gemini File Search Store (API-synced Help Center docs)</div>
           </div>
         </div>
-        <div class="mode-switch" role="group" aria-label="RAG backend mode">
-          <button class="mode-btn active" type="button" id="mode-gemini" data-mode="gemini">Gemini</button>
-          <button class="mode-btn boost" type="button" id="mode-boost" data-mode="boost"{boost_disabled_attr}>{BOLT_SVG}<span>Boost</span></button>
+        <div class="mode-switch" role="group" aria-label="RAG architecture mode">
+          <button class="mode-btn active" type="button" id="mode-managed" data-mode="managed">Managed</button>
+          <button class="mode-btn self-hosted" type="button" id="mode-self-hosted" data-mode="self_hosted"{sh_disabled_attr}>{STACK_SVG}<span>Self-Hosted</span></button>
         </div>
       </div>
 
@@ -832,7 +840,7 @@ def _render_demo_html(
           <span class="bot-avatar">{OPTIBOT_MARK_SVG}</span>
           <div class="msg-bot-body">
             <div class="msg-bot-bubble">
-              <p>Hi! Ask me a question about OptiSigns and I'll answer strictly from the API-synced docs with Article URL citations. Switch to <strong>Boost</strong> to compare self-hosted Qdrant + Groq speed.</p>
+              <p>Hi! Ask me a question about OptiSigns and I'll answer strictly from the API-synced docs with Article URL citations. Switch between <strong>Managed</strong> and <strong>Self-Hosted</strong> to inspect both RAG architectures.</p>
             </div>
           </div>
         </div>
@@ -870,43 +878,43 @@ def _render_demo_html(
     const chunkVal = document.getElementById("chunk-val");
     const embedVal = document.getElementById("embed-val");
     const chatSub = document.getElementById("chat-sub");
-    const modeGeminiBtn = document.getElementById("mode-gemini");
-    const modeBoostBtn = document.getElementById("mode-boost");
+    const modeManagedBtn = document.getElementById("mode-managed");
+    const modeSelfHostedBtn = document.getElementById("mode-self-hosted");
 
     const BOT_AVATAR_HTML = '{OPTIBOT_MARK_SVG}';
     const GEMINI_STORE_DISPLAY = '{safe_store}';
     const GEMINI_MODEL = '{safe_gemini_model}';
     const GROQ_MODEL = '{safe_groq_model}';
     const QDRANT_COLLECTION = 'qdrant://{safe_collection}';
-    const BOOST_EMBEDDER_LABEL = '{safe_boost_embedder}';
+    const SELF_HOSTED_EMBEDDER = '{safe_embedder}';
 
-    let activeMode = "gemini";
+    let activeMode = "managed";
     let resolvedGeminiStore = GEMINI_STORE_DISPLAY;
 
     function setMode(mode) {{
-      if (mode === "boost" && modeBoostBtn.disabled) return;
+      if (mode === "self_hosted" && modeSelfHostedBtn.disabled) return;
       activeMode = mode;
-      modeGeminiBtn.classList.toggle("active", mode === "gemini");
-      modeBoostBtn.classList.toggle("active", mode === "boost");
-      if (mode === "boost") {{
-        backendVal.textContent = "Qdrant + Groq (Boost)";
+      modeManagedBtn.classList.toggle("active", mode === "managed");
+      modeSelfHostedBtn.classList.toggle("active", mode === "self_hosted");
+      if (mode === "self_hosted") {{
+        backendVal.textContent = "Self-Hosted (Qdrant + Groq)";
         storeIdEl.textContent = QDRANT_COLLECTION;
         modelVal.textContent = GROQ_MODEL;
-        chunkVal.textContent = "Custom heading-aware (Python)";
-        embedVal.textContent = BOOST_EMBEDDER_LABEL;
-        chatSub.textContent = "Self-hosted Qdrant retrieval + Groq low-latency inference";
+        chunkVal.textContent = "Heading-aware (max 350w / 50w)";
+        embedVal.textContent = SELF_HOSTED_EMBEDDER;
+        chatSub.textContent = "Equivalent self-hosted RAG: custom chunker + Qdrant + Groq";
       }} else {{
-        backendVal.textContent = "Gemini File Search";
+        backendVal.textContent = "Managed (Gemini File Search)";
         storeIdEl.textContent = resolvedGeminiStore;
         modelVal.textContent = GEMINI_MODEL;
         chunkVal.textContent = "300 words / 50 overlap";
         embedVal.textContent = "Managed (Gemini)";
-        chatSub.textContent = "Grounded strictly on API-uploaded Help Center docs";
+        chatSub.textContent = "Managed Gemini File Search Store (API-synced Help Center docs)";
       }}
     }}
 
-    modeGeminiBtn.addEventListener("click", () => setMode("gemini"));
-    modeBoostBtn.addEventListener("click", () => setMode("boost"));
+    modeManagedBtn.addEventListener("click", () => setMode("managed"));
+    modeSelfHostedBtn.addEventListener("click", () => setMode("self_hosted"));
 
     function formatTime(isoStr) {{
       const d = isoStr ? new Date(isoStr) : new Date();
@@ -1042,9 +1050,9 @@ def _render_demo_html(
       const label = document.createElement("div");
       label.className = "shimmer-label";
       label.textContent =
-        mode === "boost"
-          ? "Searching Qdrant vectors & generating via Groq..."
-          : "Searching uploaded docs & generating reply...";
+        mode === "self_hosted"
+          ? "Embedding query, searching Qdrant & synthesizing via Groq..."
+          : "Searching Gemini File Search Store & generating reply...";
 
       const b1 = document.createElement("div");
       b1.className = "shimmer-bar w1";
@@ -1080,10 +1088,10 @@ def _render_demo_html(
       const metaLine = document.createElement("div");
       metaLine.className = "msg-meta-line";
       const parts = [];
-      if (data.mode === "boost") {{
-        parts.push("Boost (Qdrant + Groq)");
-      }} else if (data.mode === "gemini") {{
-        parts.push("Gemini File Search");
+      if (data.mode === "self_hosted") {{
+        parts.push("Self-Hosted (Qdrant + Groq)");
+      }} else if (data.mode === "managed") {{
+        parts.push("Managed (Gemini File Search)");
       }}
       if (Array.isArray(data.grounding_chunks) && data.grounding_chunks.length > 0) {{
         const topScore = data.grounding_chunks[0] && typeof data.grounding_chunks[0].score === "number"
@@ -1124,9 +1132,9 @@ def _render_demo_html(
         if (!res.ok) {{
           throw new Error(data.detail || `HTTP ${{res.status}}`);
         }}
-        if (reqMode === "gemini" && data.store_name) {{
+        if (reqMode === "managed" && data.store_name) {{
           resolvedGeminiStore = data.store_name;
-          if (activeMode === "gemini") storeIdEl.textContent = data.store_name;
+          if (activeMode === "managed") storeIdEl.textContent = data.store_name;
         }}
         shimmerEl.replaceWith(buildBotMessage(data));
       }} catch (err) {{
@@ -1163,7 +1171,7 @@ def create_app(
     data_dir: Path | None = None,
     enable_local_chat: bool | None = None,
     sink: GeminiFileSearchSink | None = None,
-    boost_engine: BoostRagEngine | None = None,
+    custom_rag_engine: CustomRagEngine | None = None,
 ) -> FastAPI:
     """Create the FastAPI application for job logs and auth-gated assistant demo."""
     load_dotenv()
@@ -1183,18 +1191,18 @@ def create_app(
     groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip()
     qdrant_collection = os.getenv("QDRANT_COLLECTION", "kb_articles").strip()
     embedding_provider = os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower()
-    boost_embedder_label = (
+    self_hosted_embedder_label = (
         "text-embedding-3-small (1536d)"
         if embedding_provider == "openrouter"
         else "gemini-embedding-001 (768d)"
     )
-    boost_configured = boost_engine is not None or bool(
+    self_hosted_configured = custom_rag_engine is not None or bool(
         (os.getenv("QDRANT_URL") or "").strip() and (os.getenv("GROQ_API_KEY") or "").strip()
     )
 
     app = FastAPI(title="KB Delta Sync Logs", docs_url=None, redoc_url=None)
     cached_sink: dict[str, GeminiFileSearchSink | None] = {"instance": sink}
-    cached_boost: dict[str, BoostRagEngine | None] = {"instance": boost_engine}
+    cached_custom_rag: dict[str, CustomRagEngine | None] = {"instance": custom_rag_engine}
     ask_timestamps: deque[float] = deque()
     ask_rate_limit = max(1, int(os.getenv("ASK_RATE_LIMIT_PER_MIN", "20")))
 
@@ -1211,18 +1219,18 @@ def create_app(
             )
         return cached_sink["instance"]
 
-    def _get_boost_engine() -> BoostRagEngine:
-        if cached_boost["instance"] is None:
+    def _get_custom_rag_engine() -> CustomRagEngine:
+        if cached_custom_rag["instance"] is None:
             settings = load_settings(require_api_key=False)
             if not settings.qdrant_url or not settings.groq_api_key:
                 raise HTTPException(
                     status_code=503,
-                    detail="Boost mode requires QDRANT_URL and GROQ_API_KEY to be configured.",
+                    detail="Self-Hosted RAG mode requires QDRANT_URL and GROQ_API_KEY.",
                 )
             if settings.embedding_provider == "gemini" and not settings.api_key:
                 raise HTTPException(
                     status_code=503,
-                    detail="Boost mode requires GEMINI_API_KEY for Gemini query embeddings.",
+                    detail="Self-Hosted RAG mode requires GEMINI_API_KEY for Gemini query embeddings.",
                 )
             embedder = BatchEmbedder(
                 provider=settings.embedding_provider,
@@ -1236,12 +1244,12 @@ def create_app(
                 api_key=settings.qdrant_api_key,
                 embedder=embedder,
             )
-            cached_boost["instance"] = BoostRagEngine(
+            cached_custom_rag["instance"] = CustomRagEngine(
                 qdrant_sink=qsink,
                 groq_api_key=settings.groq_api_key,
                 groq_model=settings.groq_model,
             )
-        return cached_boost["instance"]
+        return cached_custom_rag["instance"]
 
     @app.get("/", include_in_schema=False)
     def root() -> RedirectResponse:
@@ -1252,7 +1260,7 @@ def create_app(
         return {
             "status": "ok",
             "local_chat_enabled": chat_enabled,
-            "boost_enabled": chat_enabled and boost_configured,
+            "self_hosted_enabled": chat_enabled and self_hosted_configured,
         }
 
     @app.get("/api/logs")
@@ -1279,10 +1287,10 @@ def create_app(
             content=_render_demo_html(
                 store_display_name,
                 gemini_model,
-                boost_enabled=boost_configured,
+                self_hosted_enabled=self_hosted_configured,
                 groq_model=groq_model,
                 qdrant_collection=qdrant_collection,
-                boost_embedder_label=boost_embedder_label,
+                self_hosted_embedder_label=self_hosted_embedder_label,
             )
         )
 
@@ -1303,23 +1311,23 @@ def create_app(
             )
         ask_timestamps.append(now)
 
-        if payload.mode == "boost":
+        if payload.mode == "self_hosted":
             try:
-                boost_res = _get_boost_engine().ask(payload.question.strip())
+                sh_res = _get_custom_rag_engine().ask(payload.question.strip())
             except HTTPException:
                 raise
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             return {
-                "mode": "boost",
-                "question": boost_res.question,
-                "answer": boost_res.answer,
-                "model": boost_res.model,
-                "store_name": boost_res.store_name,
-                "grounding_chunks": boost_res.grounding_chunks,
-                "latency_ms": boost_res.latency_ms,
-                "retrieval_ms": boost_res.retrieval_ms,
-                "generation_ms": boost_res.generation_ms,
+                "mode": "self_hosted",
+                "question": sh_res.question,
+                "answer": sh_res.answer,
+                "model": sh_res.model,
+                "store_name": sh_res.store_name,
+                "grounding_chunks": sh_res.grounding_chunks,
+                "latency_ms": sh_res.latency_ms,
+                "retrieval_ms": sh_res.retrieval_ms,
+                "generation_ms": sh_res.generation_ms,
                 "timestamp": datetime.now(UTC).isoformat(),
             }
 
@@ -1330,7 +1338,7 @@ def create_app(
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         latency_ms = int((time.monotonic() - t0) * 1000)
         return {
-            "mode": "gemini",
+            "mode": "managed",
             "question": res.question,
             "answer": res.answer,
             "model": res.model,

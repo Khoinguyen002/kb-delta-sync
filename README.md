@@ -10,7 +10,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 python main.py               # Scrape 50 articles -> data/articles/<slug>.md -> delta sync
 python main.py --ask "How do I add a YouTube video?"
-pytest -v                    # Run automated unit tests (15 tests)
+pytest -v                    # Run automated unit tests (25 tests)
 ```
 
 > **Note:** `API_KEY` and `GEMINI_API_KEY` both accept a **Google Gemini API key**. Default query model is `gemini-3.5-flash-lite` (officially supported for File Search; override via `GEMINI_MODEL`).
@@ -39,5 +39,5 @@ Google AI Studio's web UI currently does not expose API-created `FileSearchStore
 
 ## What I Cut & Optional Extra Credit
 
-- **Unauthenticated public chat:** Gated `/demo` and `/api/ask` behind `ENABLE_LOCAL_CHAT` (default `false`), Nginx HTTP Basic Auth, and an in-process per-minute rate limit to protect Gemini API quota.
-- **Self-hosted Qdrant sink (Extra Credit):** Implemented as an opt-in secondary sink (`QDRANT_URL`) with heading-aware chunking and atomic UUIDv5 upserts; kept disabled in default runs so core stays lean — see [docs/EXTRA_CREDIT.md](docs/EXTRA_CREDIT.md).
+- **Unauthenticated public chat:** Gated `/demo` and `/api/ask` behind `ENABLE_LOCAL_CHAT` (default `false`), Nginx HTTP Basic Auth, and an in-process per-minute rate limit to protect API quota.
+- **Equivalent Self-Hosted RAG (Extra Credit):** Implemented an opt-in `Self-Hosted` architecture (custom Python heading-aware chunker + internal Qdrant + OpenRouter 1536d embeddings + Groq `openai/gpt-oss-120b`) alongside `Managed` Gemini File Search to demonstrate full-stack RAG internals and honest trade-offs — see [docs/EXTRA_CREDIT.md](docs/EXTRA_CREDIT.md).

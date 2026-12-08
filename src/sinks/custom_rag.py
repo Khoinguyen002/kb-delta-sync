@@ -1,4 +1,9 @@
-"""Milestone 2 Extra Credit: Low-latency Boost RAG engine (Self-Hosted Qdrant + Groq)."""
+"""Milestone 2 Extra Credit: Self-hosted RAG pipeline (Qdrant retrieval + Groq inference).
+
+Demonstrates an equivalent self-hosted alternative to Google's managed FileSearchStore:
+custom heading-aware chunking -> OpenRouter/Gemini embeddings -> Qdrant cosine retrieval
+-> Groq LLM synthesis under the exact verbatim OptiBot system prompt.
+"""
 
 from __future__ import annotations
 
@@ -11,12 +16,15 @@ import httpx
 from src.prompts import SYSTEM_PROMPT
 from src.sinks.qdrant_sink import QdrantSearchHit, QdrantSink
 
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+URL_EXTRACT_RE = re.compile(r"https?://[^\s)<>]+")
+BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s+(.*)$")
 
 
 @dataclass(frozen=True)
-class BoostAskResult:
+class CustomAskResult:
     """Grounded reply generated via self-hosted Qdrant retrieval + Groq inference."""
 
     question: str
@@ -27,10 +35,6 @@ class BoostAskResult:
     retrieval_ms: int
     generation_ms: int
     latency_ms: int
-
-
-URL_EXTRACT_RE = re.compile(r"https?://[^\s)<>]+")
-BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s+(.*)$")
 
 
 def enforce_reply_constraints(answer: str, retrieved_urls: list[str]) -> str:
@@ -73,7 +77,7 @@ def enforce_reply_constraints(answer: str, retrieved_urls: list[str]) -> str:
         if is_indented_sub and body_lines and body_lines[-1].startswith("- "):
             sub_match = BULLET_LINE_RE.match(line)
             assert sub_match is not None
-            body_lines[-1] = body_lines[-1].rstrip(":") + "; " + sub_match.group(1).strip()
+            body_lines[-1] = body_lines[-1].rstrip(":.") + "; " + sub_match.group(1).strip()
             continue
 
         b_match = BULLET_LINE_RE.match(line)
@@ -116,8 +120,8 @@ def _format_context(hits: list[QdrantSearchHit]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
-class BoostRagEngine:
-    """Retrieve heading-aware chunks from Qdrant and generate fast replies via Groq."""
+class CustomRagEngine:
+    """Retrieve heading-aware chunks from self-hosted Qdrant and synthesize replies via Groq."""
 
     def __init__(
         self,
@@ -129,14 +133,14 @@ class BoostRagEngine:
         http_client: httpx.Client | None = None,
     ) -> None:
         if not groq_api_key.strip():
-            raise ValueError("GROQ_API_KEY is required for Boost (Qdrant + Groq) mode.")
+            raise ValueError("GROQ_API_KEY is required for Self-Hosted RAG (Qdrant + Groq) mode.")
         self.qdrant_sink = qdrant_sink
         self.groq_api_key = groq_api_key.strip()
         self.groq_model = groq_model.strip() or DEFAULT_GROQ_MODEL
         self.top_k = max(1, top_k)
         self._http_client = http_client
 
-    def ask(self, question: str) -> BoostAskResult:
+    def ask(self, question: str) -> CustomAskResult:
         t_start = time.monotonic()
 
         t_ret0 = time.monotonic()
@@ -144,7 +148,7 @@ class BoostRagEngine:
         retrieval_ms = int((time.monotonic() - t_ret0) * 1000)
 
         if not hits:
-            return BoostAskResult(
+            return CustomAskResult(
                 question=question,
                 answer="I couldn't find relevant information in the uploaded Help Center docs for that question.",
                 model=self.groq_model,
@@ -210,7 +214,7 @@ class BoostRagEngine:
             for hit in hits
         ]
 
-        return BoostAskResult(
+        return CustomAskResult(
             question=question,
             answer=answer_text,
             model=self.groq_model,

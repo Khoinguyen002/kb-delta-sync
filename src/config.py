@@ -35,7 +35,7 @@ class Settings:
     embedding_model: str | None = None
     openrouter_api_key: str | None = None
     groq_api_key: str | None = None
-    groq_model: str = "openai/gpt-oss-20b"
+    groq_model: str = "openai/gpt-oss-120b"
 
 
 def resolve_writable_data_dir(preferred: Path) -> Path:
@@ -107,5 +107,5 @@ def load_settings(*, require_api_key: bool = True) -> Settings:
         or None,
         openrouter_api_key=(os.getenv("OPENROUTER_API_KEY") or "").strip() or None,
         groq_api_key=(os.getenv("GROQ_API_KEY") or "").strip() or None,
-        groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip(),
+        groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip(),
     )

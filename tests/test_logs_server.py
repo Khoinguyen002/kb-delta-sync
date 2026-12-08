@@ -1,4 +1,4 @@
-"""Tests for FastAPI read-only logs server and gated Gemini/Boost demo endpoints."""
+"""Tests for FastAPI read-only logs server and gated Managed/Self-Hosted demo endpoints."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.logs_server import create_app
-from src.sinks.boost_rag import BoostAskResult
+from src.sinks.custom_rag import CustomAskResult
 from src.sinks.gemini_sink import AskResult
 
 
@@ -17,18 +17,18 @@ class _StubSink:
         return AskResult(
             question=question,
             answer="- Go to Files/Assets.\nArticle URL: https://support.optisigns.com/hc/en-us/articles/360051014713",
-            model="gemini-3.5-flash",
+            model="gemini-3.5-flash-lite",
             store_name="fileSearchStores/demo-123",
             grounding_chunks=[{"title": "360051014713", "uri": "", "text": "Go to Files/Assets"}],
         )
 
 
-class _StubBoostEngine:
-    def ask(self, question: str) -> BoostAskResult:
-        return BoostAskResult(
+class _StubCustomRagEngine:
+    def ask(self, question: str) -> CustomAskResult:
+        return CustomAskResult(
             question=question,
             answer="- Open Files/Assets -> Apps -> YouTube.\nArticle URL: https://support.optisigns.com/hc/en-us/articles/360051014713",
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             store_name="qdrant://kb_articles",
             grounding_chunks=[
                 {
@@ -53,7 +53,7 @@ def test_logs_server_handles_missing_and_corrupt_jsonl_and_blocks_chat_by_defaul
     assert client.get("/health").json() == {
         "status": "ok",
         "local_chat_enabled": False,
-        "boost_enabled": False,
+        "self_hosted_enabled": False,
     }
     assert client.get("/api/logs").json() == {"count": 0, "runs": []}
     assert client.get("/logs").status_code == 200
@@ -92,45 +92,45 @@ def test_logs_server_handles_missing_and_corrupt_jsonl_and_blocks_chat_by_defaul
     assert "fileSearchStores/demo-123" in html_res.text
 
 
-def test_local_demo_supports_gemini_and_boost_modes(tmp_path: Path) -> None:
+def test_local_demo_supports_managed_and_self_hosted_modes(tmp_path: Path) -> None:
     app = create_app(
         data_dir=tmp_path,
         enable_local_chat=True,
         sink=_StubSink(),  # type: ignore[arg-type]
-        boost_engine=_StubBoostEngine(),  # type: ignore[arg-type]
+        custom_rag_engine=_StubCustomRagEngine(),  # type: ignore[arg-type]
     )
     client = TestClient(app)
 
-    assert client.get("/health").json()["boost_enabled"] is True
+    assert client.get("/health").json()["self_hosted_enabled"] is True
 
     demo_res = client.get("/demo")
     assert demo_res.status_code == 200
     assert "OptiBot" in demo_res.text
-    assert "mode-boost" in demo_res.text
-    assert "File Search Connected" not in demo_res.text
+    assert "mode-self-hosted" in demo_res.text
+    assert "Self-Hosted" in demo_res.text
 
-    ask_gemini = client.post(
-        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "gemini"}
+    ask_managed = client.post(
+        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "managed"}
     )
-    assert ask_gemini.status_code == 200
-    body_g = ask_gemini.json()
-    assert body_g["mode"] == "gemini"
-    assert body_g["store_name"] == "fileSearchStores/demo-123"
-    assert "Article URL:" in body_g["answer"]
+    assert ask_managed.status_code == 200
+    body_m = ask_managed.json()
+    assert body_m["mode"] == "managed"
+    assert body_m["store_name"] == "fileSearchStores/demo-123"
+    assert "Article URL:" in body_m["answer"]
 
-    ask_boost = client.post(
-        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "boost"}
+    ask_sh = client.post(
+        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "self_hosted"}
     )
-    assert ask_boost.status_code == 200
-    body_b = ask_boost.json()
-    assert body_b["mode"] == "boost"
-    assert body_b["store_name"] == "qdrant://kb_articles"
-    assert body_b["model"] == "llama-3.3-70b-versatile"
-    assert body_b["latency_ms"] == 430
-    assert body_b["grounding_chunks"][0]["score"] == 0.74
+    assert ask_sh.status_code == 200
+    body_s = ask_sh.json()
+    assert body_s["mode"] == "self_hosted"
+    assert body_s["store_name"] == "qdrant://kb_articles"
+    assert body_s["model"] == "openai/gpt-oss-120b"
+    assert body_s["latency_ms"] == 430
+    assert body_s["grounding_chunks"][0]["score"] == 0.74
 
 
-def test_boost_mode_returns_503_when_unconfigured(tmp_path: Path, monkeypatch) -> None:
+def test_self_hosted_mode_returns_503_when_unconfigured(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("QDRANT_URL", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
@@ -142,7 +142,7 @@ def test_boost_mode_returns_503_when_unconfigured(tmp_path: Path, monkeypatch) -
     )
     client = TestClient(app)
     res = client.post(
-        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "boost"}
+        "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "self_hosted"}
     )
     assert res.status_code == 503
 

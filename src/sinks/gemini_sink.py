@@ -14,7 +14,7 @@ from google.genai import types
 
 from src.models import CleanedArticle, RemoteDocument
 from src.prompts import SYSTEM_PROMPT
-from src.sinks.boost_rag import URL_EXTRACT_RE, enforce_reply_constraints
+from src.sinks.custom_rag import URL_EXTRACT_RE, enforce_reply_constraints
 
 PAGE_SIZE = 20  # Gemini API maximum pageSize for File Search list endpoints
 
