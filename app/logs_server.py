@@ -302,7 +302,6 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
       <nav class="nav-links">
         <a class="nav-link active" href="/logs">Daily Job Logs</a>
         {demo_nav}
-        <a class="nav-link" href="/api/logs">JSON API</a>
       </nav>
     </div>
     <span class="status-meta"><span class="status-dot"></span><span>Read-only endpoint</span></span>
@@ -715,7 +714,6 @@ def _render_demo_html(store_display_name: str, model_name: str) -> str:
       <nav class="nav-links">
         <a class="nav-link" href="/logs">Daily Job Logs</a>
         <a class="nav-link active" href="/demo">Assistant Demo</a>
-        <a class="nav-link" href="/api/logs">JSON API</a>
       </nav>
     </div>
     <span class="status-meta mono"><span class="status-dot"></span><span>{safe_model}</span></span>
