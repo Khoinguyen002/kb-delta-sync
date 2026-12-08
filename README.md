@@ -1,0 +1,43 @@
+# KB Delta Sync
+
+Stateless Help Center scraper, HTML-to-Markdown normalizer, and daily incremental uploader into a **Google Gemini File Search Store** (100% API-driven — zero manual UI upload).
+
+## Setup & Local Run
+
+```bash
+cp .env.sample .env          # Set GEMINI_API_KEY (or pass API_KEY via Docker)
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+python main.py               # Scrape 50 articles -> data/articles/<slug>.md -> delta sync
+python main.py --ask "How do I add a YouTube video?"
+pytest -v                    # Run automated unit tests (15 tests)
+```
+
+> **Note:** `API_KEY` and `GEMINI_API_KEY` both accept a **Google Gemini API key**. Default query model is `gemini-3.5-flash` (override via `GEMINI_MODEL`).
+
+## Docker & Daily Scheduled Job
+
+```bash
+docker build -t kb-delta-sync .
+docker run --rm -e API_KEY="$GEMINI_API_KEY" kb-delta-sync main.py
+```
+
+`main.py` strips redundant leading `python`/`main.py` args, prints a full structured JSON + human summary to `stdout` (visible via `docker logs`), appends run history to `data/runs.jsonl`, and exits `0`. Production runs daily at `02:00 UTC` via `deploy/cron-daily-sync.sh` (`flock -n` concurrency lock, triggered by `systemd --user` timer or cron) alongside the read-only logs dashboard (`deploy/docker-compose.vps.yml`, `ENABLE_LOCAL_CHAT=false`).
+
+- **Daily Job Logs (Live):** https://kds.dounus.id.vn/logs (JSON API: https://kds.dounus.id.vn/api/logs).
+
+## Chunking & Stateless Delta Strategy
+
+- **Chunking:** Uploads `.md` files (`text/markdown`, automatic `text/plain` fallback) with Gemini `white_space_config` (`max_tokens_per_chunk=300`, `max_overlap_tokens=50` whitespace words, well below Gemini's 512-word ceiling). Because the Gemini File Search API does not expose a server-side `chunkCount` field, logs report exact API counts (`files_uploaded`, `store_active_documents`, `store_size_bytes`) plus a client-side **`estimated_chunks_embedded`** computed with the identical 300/50 sliding window.
+- **Hash-Only Delta Sync:** Canonical Markdown hashes `SHA-256(# Title + Article URL + cleaned body)` and intentionally **excludes `updated_at`** (Zendesk bumps `updated_at` on votes/comments without body edits). Each run paginates all remote documents (`page_size=20`), skips matching active hashes, and updates changes atomically (**upload new → poll `op.error is None` → `force=True` delete old**). Store policy is additive (older articles aging out of the top-50 window are retained).
+
+## Assistant Sanity Check (`"How do I add a YouTube video?"`)
+
+Google AI Studio's web UI currently does not expose API-created `FileSearchStore` resources (`fileSearchStores/*`) for interactive attachment. To verify the exact API-populated store (`fileSearchStores/kbdeltasyncstore-lj94owxqqnpu`) without manual UI upload, we query it live via `python main.py --ask "..."` or the local-only demo UI (`ENABLE_LOCAL_CHAT=true uvicorn app.logs_server:app --port 8080` → `/demo`):
+
+![Assistant grounded reply with Article URL citations](docs/screenshot-assistant.png)
+
+## What I Cut (Scope Prioritization)
+
+- **Public chat endpoint & rate-limiting:** Kept the VPS server strictly read-only (`/logs`, `/api/logs`, `/health`) and gated `/demo` behind `ENABLE_LOCAL_CHAT=false` to avoid exposing API quota publicly for zero rubric upside.
+- **Secondary self-hosted Qdrant sink:** Deferred to keep Part 1 strictly inside the ~8h budget and preserve focused time for Part 2.

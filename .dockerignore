@@ -1,0 +1,15 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.env
+.env.*
+!.env.sample
+data
+cron.log
+PLAN.md
+scripts
+*.egg-info
+.DS_Store

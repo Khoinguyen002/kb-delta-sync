@@ -1,0 +1,21 @@
+services:
+  logs:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: kb-delta-sync:latest
+    container_name: kb-delta-sync-logs
+    restart: unless-stopped
+    entrypoint: ["uvicorn", "app.logs_server:app", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      DATA_DIR: /app/data
+      ENABLE_LOCAL_CHAT: "false"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ../data:/app/data:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

@@ -1,0 +1,12 @@
+[Unit]
+Description=KB Delta Sync — Daily Incremental Vector Store Sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/kb-delta-sync
+ExecStart=/srv/kb-delta-sync/deploy/cron-daily-sync.sh
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=DOCKER_HOST=unix:///run/user/%U/docker.sock
