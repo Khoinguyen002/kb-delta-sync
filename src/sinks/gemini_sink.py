@@ -195,6 +195,19 @@ class GeminiFileSearchSink:
             tmp_file.write_text(article.markdown, encoding="utf-8")
             self._upload_file_and_wait(target, tmp_file, config)
 
+    @staticmethod
+    def _is_mime_rejection(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in ("mime", "unsupported", "invalid_argument", "400", "text/markdown")
+        )
+
+    @staticmethod
+    def _is_transient_poll_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(token in msg for token in ("429", "500", "502", "503", "504", "unavailable", "timeout"))
+
     def _upload_file_and_wait(
         self,
         store_name: str,
@@ -208,7 +221,7 @@ class GeminiFileSearchSink:
                 config=config,
             )
         except Exception as exc:
-            if config.get("mime_type") == "text/markdown":
+            if config.get("mime_type") == "text/markdown" and self._is_mime_rejection(exc):
                 print(
                     f"[WARN] Upload with text/markdown failed for {file_path.name} ({exc}); "
                     "retrying with text/plain.",
@@ -230,7 +243,12 @@ class GeminiFileSearchSink:
                     f"Timed out after {self.poll_timeout_seconds}s waiting for upload of {file_path.name}"
                 )
             time.sleep(self.poll_interval_seconds)
-            op = self.client.operations.get(op)
+            try:
+                op = self.client.operations.get(op)
+            except Exception as exc:
+                if self._is_transient_poll_error(exc) and time.monotonic() < deadline:
+                    continue
+                raise
 
         op_error = getattr(op, "error", None)
         if op_error:
@@ -299,11 +317,11 @@ class GeminiFileSearchSink:
                 if ctx is not None:
                     raw_text = str(getattr(ctx, "text", "") or "")
                     uri = str(getattr(ctx, "uri", "") or "")
-                    if uri:
-                        fallback_urls.append(uri)
                     for m_url in URL_EXTRACT_RE.findall(raw_text):
                         if "/hc/" in m_url and "/articles/" in m_url:
                             fallback_urls.append(m_url)
+                    if uri and "/hc/" in uri and "/articles/" in uri:
+                        fallback_urls.append(uri)
                     chunks.append(
                         {
                             "title": str(getattr(ctx, "title", "") or ""),

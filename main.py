@@ -11,8 +11,9 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 
-from src.config import Settings, load_settings
+from src.config import load_settings
 from src.sinks.gemini_sink import GeminiFileSearchSink
 from src.sinks.qdrant_sink import BatchEmbedder, QdrantSink
 from src.sync import run_sync
@@ -65,45 +66,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed = parser.parse_args(normalize_cli_args(raw_argv))
 
     try:
-        settings = load_settings(require_api_key=True)
+        settings = load_settings(require_api_key=not bool(parsed.search_qdrant))
     except ValueError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
 
     if parsed.limit is not None:
-        settings = Settings(
-            api_key=settings.api_key,
-            gemini_model=settings.gemini_model,
-            gemini_store_name=settings.gemini_store_name,
-            gemini_store_display_name=settings.gemini_store_display_name,
-            kb_base_url=settings.kb_base_url,
-            kb_locale=settings.kb_locale,
-            article_limit=max(1, parsed.limit),
-            chunk_max_words=settings.chunk_max_words,
-            chunk_overlap_words=settings.chunk_overlap_words,
-            data_dir=settings.data_dir,
-            enable_local_chat=settings.enable_local_chat,
-            upload_poll_timeout_seconds=settings.upload_poll_timeout_seconds,
-            qdrant_url=settings.qdrant_url,
-            qdrant_api_key=settings.qdrant_api_key,
-            qdrant_collection=settings.qdrant_collection,
-            embedding_provider=settings.embedding_provider,
-            embedding_model=settings.embedding_model,
-            openrouter_api_key=settings.openrouter_api_key,
-            groq_api_key=settings.groq_api_key,
-            groq_model=settings.groq_model,
-        )
+        settings = replace(settings, article_limit=max(1, parsed.limit))
 
     if parsed.search_qdrant:
         if not settings.qdrant_url:
             print("[ERROR] Set QDRANT_URL in environment to query self-hosted Qdrant.", file=sys.stderr)
             return 1
-        embedder = BatchEmbedder(
-            provider=settings.embedding_provider,
-            gemini_api_key=settings.api_key,
-            openrouter_api_key=settings.openrouter_api_key or "",
-            model=settings.embedding_model,
-        )
+        try:
+            embedder = BatchEmbedder(
+                provider=settings.embedding_provider,
+                gemini_api_key=settings.api_key,
+                openrouter_api_key=settings.openrouter_api_key or "",
+                model=settings.embedding_model,
+            )
+        except ValueError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
         qsink = QdrantSink(
             qdrant_url=settings.qdrant_url,
             collection=settings.qdrant_collection,

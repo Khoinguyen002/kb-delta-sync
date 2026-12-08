@@ -25,14 +25,19 @@ from src.sinks.qdrant_sink import QdrantSearchHit, QdrantSink
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-URL_EXTRACT_RE = re.compile(r"https?://[^\s)<>]+")
+URL_EXTRACT_RE = re.compile(r"https?://[^\s)<>`\"'*]+")
 BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s+(.*)$")
 OPENAI_CITE_RE = re.compile(r"\s*【[^】]*】")
 ARTICLE_HEADER_RE = re.compile(
-    r"^(?:#{1,6}\s+)?(?:\*{1,2}|_{1,2})?Article URLs?:?(?:\*{1,2}|_{1,2})?(?:\s|$)",
+    r"^(?:[-*•]\s+)?(?:#{1,6}\s+)?(?:\*{1,2}|_{1,2}|`)?Article URLs?:?(?:\*{1,2}|_{1,2}|`)?(?:\s|$)",
     re.IGNORECASE,
 )
 HEADING_ONLY_RE = re.compile(r"^(?:#{1,6}\s+.+|\*\*[^*]+\*\*:?|\*[^*]+\*:?)$")
+REFUSAL_RE = re.compile(
+    r"\b(couldn't find|cannot find|can't find|not covered|not mentioned|"
+    r"no relevant|don't have information|outside the uploaded|not in the uploaded)\b",
+    re.IGNORECASE,
+)
 
 SEARCH_KB_TOOL: dict[str, object] = {
     "type": "function",
@@ -82,7 +87,7 @@ def enforce_reply_constraints(answer: str, retrieved_urls: list[str]) -> str:
     in_citation_block = False
 
     def _record_url(url: str) -> None:
-        clean = url.rstrip(".,;!?)]")
+        clean = url.rstrip(".,;!?)]`\"'*_")
         if clean and clean not in cited_urls and len(cited_urls) < 3:
             cited_urls.append(clean)
 
@@ -90,7 +95,8 @@ def enforce_reply_constraints(answer: str, retrieved_urls: list[str]) -> str:
         line = OPENAI_CITE_RE.sub("", raw_line)
         stripped = line.strip()
         if not stripped:
-            if not in_citation_block and body_lines and body_lines[-1] != "":
+            in_citation_block = False
+            if body_lines and body_lines[-1] != "":
                 body_lines.append("")
             continue
 
@@ -134,17 +140,24 @@ def enforce_reply_constraints(answer: str, retrieved_urls: list[str]) -> str:
             bullet_count += 1
         capped.append(item)
 
-    # Trim dangling empty section headings left after capping bullets or stripping citations
-    while capped and (capped[-1] == "" or HEADING_ONLY_RE.match(capped[-1])):
+    # Trim dangling short empty section headings left after capping bullets or stripping citations
+    def _is_dangling_heading(text: str) -> bool:
+        if text == "":
+            return True
+        plain = text.strip("#* ")
+        return bool(HEADING_ONLY_RE.match(text)) and len(plain) <= 60 and not plain.endswith(".")
+
+    while capped and _is_dangling_heading(capped[-1]):
         capped.pop()
 
-    if not cited_urls:
+    text_body = "\n".join(capped).strip()
+    is_refusal = bool(text_body and REFUSAL_RE.search(text_body))
+    if not cited_urls and not is_refusal:
         for url in retrieved_urls:
             _record_url(url)
             if len(cited_urls) >= 3:
                 break
 
-    text_body = "\n".join(capped).strip()
     if not text_body and cited_urls:
         text_body = "Here are the most relevant Help Center articles for your question:"
     if cited_urls:
@@ -165,9 +178,9 @@ def _format_context(hits: list[QdrantSearchHit]) -> str:
 
 
 def _dedupe_hits(hits: list[QdrantSearchHit], *, limit: int) -> list[QdrantSearchHit]:
-    best_by_key: dict[tuple[str, str, str], QdrantSearchHit] = {}
+    best_by_key: dict[tuple[str, int, str], QdrantSearchHit] = {}
     for hit in hits:
-        key = (hit.article_id, hit.heading_path, hit.text[:80])
+        key = (hit.article_id, hit.chunk_index, hit.heading_path)
         existing = best_by_key.get(key)
         if existing is None or hit.score > existing.score:
             best_by_key[key] = hit
@@ -217,16 +230,28 @@ class CustomRagEngine:
             payload["tools"] = [SEARCH_KB_TOOL]
             payload["tool_choice"] = "required"
 
-        resp = client.post(
-            GROQ_CHAT_URL,
-            headers={
-                "Authorization": f"Bearer {self.groq_api_key}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-        resp.raise_for_status()
-        return dict(resp.json())
+        max_retries = 2
+        for attempt in range(max_retries + 1):
+            try:
+                resp = client.post(
+                    GROQ_CHAT_URL,
+                    headers={
+                        "Authorization": f"Bearer {self.groq_api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+                if (resp.status_code == 429 or 500 <= resp.status_code < 600) and attempt < max_retries:
+                    time.sleep(float(min(2**attempt, 4)))
+                    continue
+                resp.raise_for_status()
+                return dict(resp.json())
+            except httpx.TransportError:
+                if attempt < max_retries:
+                    time.sleep(float(min(2**attempt, 4)))
+                    continue
+                raise
+        raise RuntimeError("Groq chat completion failed after retries.")
 
     def ask(self, question: str) -> CustomAskResult:
         t_start = time.monotonic()
@@ -245,17 +270,25 @@ class CustomRagEngine:
         try:
             # Turn 1: Ask the model to formulate search_kb(query) tool call(s)
             t_gen1 = time.monotonic()
-            turn1 = self._call_groq(
-                client,
-                messages,
-                max_completion_tokens=512,
-                with_tools=True,
-            )
-            generation_ms += int((time.monotonic() - t_gen1) * 1000)
-
-            choices1 = turn1.get("choices") or []
-            msg1 = choices1[0].get("message", {}) if choices1 else {}
-            tool_calls = msg1.get("tool_calls") or []
+            tool_calls: list[dict[str, object]] = []
+            msg1: dict[str, object] = {}
+            try:
+                turn1 = self._call_groq(
+                    client,
+                    messages,
+                    max_completion_tokens=512,
+                    with_tools=True,
+                )
+                generation_ms += int((time.monotonic() - t_gen1) * 1000)
+                choices1 = turn1.get("choices") or []
+                msg1 = (choices1[0].get("message") or {}) if choices1 else {}
+                tool_calls = list(msg1.get("tool_calls") or [])
+            except httpx.HTTPStatusError as exc:
+                generation_ms += int((time.monotonic() - t_gen1) * 1000)
+                if exc.response.status_code != 400:
+                    raise
+                # Graceful fallback when Groq returns 400 tool_use_failed on Turn 1
+                tool_calls = []
 
             if tool_calls:
                 messages.append(
@@ -278,11 +311,17 @@ class CustomRagEngine:
                         continue
 
                     fn = tc.get("function") or {}
-                    raw_args = fn.get("arguments") or "{}"
-                    try:
-                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else {}
-                    except json.JSONDecodeError:
-                        parsed_args = {}
+                    raw_args = fn.get("arguments")
+                    parsed_args: dict[str, object] = {}
+                    if isinstance(raw_args, dict):
+                        parsed_args = raw_args
+                    elif isinstance(raw_args, str):
+                        try:
+                            loaded = json.loads(raw_args)
+                            if isinstance(loaded, dict):
+                                parsed_args = loaded
+                        except json.JSONDecodeError:
+                            parsed_args = {}
                     query = str(parsed_args.get("query") or "").strip() or question
                     search_queries.append(query)
 
@@ -293,9 +332,11 @@ class CustomRagEngine:
 
                     if hits:
                         tool_text = (
-                            "Retrieved Help Center excerpts (answer strictly from these docs, "
-                            "use at most 5 flat bullet points without bracket citation markers, "
-                            "and end with 1 to 3 unique `Article URL: <url>` lines):\n\n"
+                            "Help Center search results for OptiBot (reply in character as the "
+                            "OptiSigns customer-support bot — guide and answer using only these "
+                            "docs, never claim you perform product actions yourself; use at most "
+                            "5 flat bullet points without bracket citation markers, and end with "
+                            "1 to 3 unique Article URL: <url> lines):\n\n"
                             f"{_format_context(hits)}"
                         )
                     else:
@@ -309,22 +350,21 @@ class CustomRagEngine:
                         }
                     )
             else:
-                # Defensive fallback if a model ignores tool_choice="required"
+                # Defensive fallback if a model ignores tool_choice="required" or fails tool_use
                 search_queries.append(question)
                 t_ret = time.monotonic()
                 all_hits = self.qdrant_sink.search(question, top_k=self.top_k)
                 retrieval_ms += int((time.monotonic() - t_ret) * 1000)
                 if all_hits:
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "Use ONLY these retrieved Help Center excerpts to answer "
-                                "(max 5 flat bullet points, end with 1 to 3 `Article URL: <url>` lines):\n\n"
-                                f"{_format_context(all_hits)}"
-                            ),
-                        }
-                    )
+                    messages[-1] = {
+                        "role": "user",
+                        "content": (
+                            f"User Question: {question}\n\n"
+                            "Reply in character as OptiBot using ONLY these Help Center excerpts "
+                            "(max 5 flat bullet points, end with 1 to 3 Article URL: <url> lines):\n\n"
+                            f"{_format_context(all_hits)}"
+                        ),
+                    }
 
             deduped_hits = _dedupe_hits(all_hits, limit=self.top_k)
             if not deduped_hits:
@@ -359,7 +399,8 @@ class CustomRagEngine:
         choices2 = turn2.get("choices") or []
         raw_answer = ""
         if choices2:
-            raw_answer = str(choices2[0].get("message", {}).get("content") or "").strip()
+            msg2 = choices2[0].get("message") or {}
+            raw_answer = str(msg2.get("content") or "").strip()
 
         answer_text = enforce_reply_constraints(
             raw_answer,

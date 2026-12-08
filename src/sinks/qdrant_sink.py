@@ -68,6 +68,7 @@ class QdrantSearchHit:
     heading_path: str
     article_url: str
     text: str
+    chunk_index: int = 0
 
 
 RETRY_IN_RE = re.compile(r"retry in\s+(\d+(?:\.\d+)?)s", re.IGNORECASE)
@@ -114,19 +115,31 @@ class BatchEmbedder:
             raise ValueError(f"Unsupported embedding provider '{provider}'. Use 'gemini' or 'openrouter'.")
 
         self.batch_size = max(1, batch_size)
+        self._owned_http = False
         if self.provider == "gemini":
+            if gemini_client is None and not gemini_api_key.strip():
+                raise ValueError("GEMINI_API_KEY is required when EMBEDDING_PROVIDER=gemini.")
             self.model = model or DEFAULT_GEMINI_EMBEDDING_MODEL
             self.vector_size = vector_size or DEFAULT_GEMINI_EMBEDDING_DIM
-            self._gemini_client = gemini_client or genai.Client(api_key=gemini_api_key)
+            self._gemini_client = gemini_client or genai.Client(
+                api_key=gemini_api_key,
+                http_options=types.HttpOptions(timeout=30_000),
+            )
             self._openrouter_api_key = ""
         else:
-            if not openrouter_api_key:
+            if not openrouter_api_key.strip():
                 raise ValueError("OPENROUTER_API_KEY is required when EMBEDDING_PROVIDER=openrouter.")
             self.model = model or DEFAULT_OPENROUTER_EMBEDDING_MODEL
             self.vector_size = vector_size or DEFAULT_OPENROUTER_EMBEDDING_DIM
             self._gemini_client = None
-            self._openrouter_api_key = openrouter_api_key
+            self._openrouter_api_key = openrouter_api_key.strip()
         self._http_client = http_client
+
+    def close(self) -> None:
+        if self._owned_http and self._http_client is not None:
+            self._http_client.close()
+            self._http_client = None
+            self._owned_http = False
 
     def embed(self, texts: list[str], *, is_query: bool = False) -> list[list[float]]:
         if not texts:
@@ -170,29 +183,44 @@ class BatchEmbedder:
         return vectors
 
     def _embed_openrouter(self, texts: list[str]) -> list[list[float]]:
-        owned = self._http_client is None
-        client = self._http_client or httpx.Client(timeout=httpx.Timeout(45.0, connect=10.0))
+        if self._http_client is None:
+            self._http_client = httpx.Client(timeout=httpx.Timeout(45.0, connect=10.0))
+            self._owned_http = True
+        client = self._http_client
         headers = {
             "Authorization": f"Bearer {self._openrouter_api_key}",
             "Content-Type": "application/json",
         }
         vectors: list[list[float]] = []
-        try:
-            for start in range(0, len(texts), self.batch_size):
-                batch = texts[start : start + self.batch_size]
-                resp = client.post(
-                    "https://openrouter.ai/api/v1/embeddings",
-                    headers=headers,
-                    json={"model": self.model, "input": batch},
-                )
-                resp.raise_for_status()
-                data = resp.json().get("data", [])
-                ordered = sorted(data, key=lambda item: int(item.get("index", 0)))
-                for item in ordered:
-                    vectors.append(list(item["embedding"]))
-        finally:
-            if owned:
-                client.close()
+        max_retries = 3
+        for start in range(0, len(texts), self.batch_size):
+            batch = texts[start : start + self.batch_size]
+            body: dict[str, Any] | None = None
+            for attempt in range(max_retries + 1):
+                try:
+                    resp = client.post(
+                        "https://openrouter.ai/api/v1/embeddings",
+                        headers=headers,
+                        json={"model": self.model, "input": batch},
+                    )
+                    if (resp.status_code == 429 or 500 <= resp.status_code < 600) and attempt < max_retries:
+                        time.sleep(float(min(2**attempt, 8)))
+                        continue
+                    resp.raise_for_status()
+                    body = resp.json()
+                    if isinstance(body, dict) and body.get("error"):
+                        raise RuntimeError(f"OpenRouter embedding error: {body['error']}")
+                    break
+                except (httpx.TransportError, httpx.HTTPStatusError):
+                    if attempt < max_retries:
+                        time.sleep(float(min(2**attempt, 8)))
+                        continue
+                    raise
+            assert body is not None
+            data = body.get("data", [])
+            ordered = sorted(data, key=lambda item: int(item.get("index", 0)))
+            for item in ordered:
+                vectors.append(list(item["embedding"]))
         return vectors
 
 
@@ -226,6 +254,7 @@ class QdrantSink:
         )
 
     def close(self) -> None:
+        self.embedder.close()
         if self._owned_client:
             self.client.close()
 
@@ -275,6 +304,7 @@ class QdrantSink:
         """Cursor-paginate ALL Qdrant points via scroll() to collect remote article_id -> hashes."""
         hashes_by_article: dict[str, set[str]] = defaultdict(set)
         offset: Any = None
+        seen_offsets: set[str] = set()
         url = f"{self.base_url}/collections/{self.collection}/points/scroll"
 
         while True:
@@ -297,8 +327,9 @@ class QdrantSink:
                     hashes_by_article[aid].add(chash)
 
             offset = result.get("next_page_offset")
-            if offset is None:
+            if offset is None or str(offset) in seen_offsets:
                 break
+            seen_offsets.add(str(offset))
 
         return dict(hashes_by_article)
 
@@ -459,6 +490,7 @@ class QdrantSink:
                     heading_path=str(payload.get("heading_path", "")),
                     article_url=str(payload.get("article_url", "")),
                     text=str(payload.get("text", "")),
+                    chunk_index=int(payload.get("chunk_index", 0) or 0),
                 )
             )
         return hits

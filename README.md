@@ -10,7 +10,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 python main.py               # Scrape 50 articles -> data/articles/<slug>.md -> delta sync
 python main.py --ask "How do I add a YouTube video?"
-pytest -v                    # Run automated unit tests (27 tests)
+pytest -v                    # Run automated unit tests (34 tests)
 ```
 
 > **Note:** `API_KEY` and `GEMINI_API_KEY` both accept a **Google Gemini API key**. Default query model is `gemini-3.5-flash-lite` (officially supported for File Search; override via `GEMINI_MODEL`).
@@ -22,9 +22,10 @@ docker build -t kb-delta-sync .
 docker run --rm -e API_KEY="$GEMINI_API_KEY" kb-delta-sync main.py
 ```
 
-`main.py` strips redundant leading `python`/`main.py` args, prints a full structured JSON + human summary to `stdout` (visible via `docker logs`), appends run history to `data/runs.jsonl`, and exits `0`. Production runs daily at `02:00 UTC` via `deploy/cron-daily-sync.sh` (`flock -n` concurrency lock, triggered by `systemd --user` timer or cron) alongside the read-only logs dashboard (`deploy/docker-compose.vps.yml`, `ENABLE_LOCAL_CHAT=false`).
+`main.py` strips redundant leading `python`/`main.py` args, prints a full structured JSON + human summary to `stdout` (visible via `docker logs`), appends run history to `data/runs.jsonl`, and exits `0`. Production runs daily at `02:00 UTC` via `deploy/cron-daily-sync.sh` (`flock -n` concurrency lock, triggered by `systemd --user` timer or cron) alongside the web container (`deploy/docker-compose.vps.yml`, `ENABLE_LOCAL_CHAT=false` by default; `/demo` enabled on VPS behind Nginx HTTP Basic Auth).
 
-- **Daily Job Logs (Live, HTTP Basic Auth protected — viewer credentials included in submission email):** https://kds.dounus.id.vn/logs (JSON API: https://kds.dounus.id.vn/api/logs, Assistant Demo: https://kds.dounus.id.vn/demo).
+- **Daily Job Logs (Public Read-Only):** https://kds.dounus.id.vn/logs (JSON API: https://kds.dounus.id.vn/api/logs).
+- **Assistant Demo (HTTP Basic Auth protected — credentials included in submission email):** https://kds.dounus.id.vn/demo.
 
 ## Chunking & Stateless Delta Strategy
 

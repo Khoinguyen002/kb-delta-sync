@@ -133,20 +133,55 @@ def test_local_demo_supports_managed_and_self_hosted_modes(tmp_path: Path) -> No
 
 
 def test_self_hosted_mode_returns_503_when_unconfigured(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("QDRANT_URL", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.setenv("QDRANT_URL", "")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
     app = create_app(
         data_dir=tmp_path,
         enable_local_chat=True,
         sink=_StubSink(),  # type: ignore[arg-type]
     )
     client = TestClient(app)
+    assert client.get("/health").json()["self_hosted_enabled"] is False
     res = client.post(
         "/api/ask", json={"question": "How do I add a YouTube video?", "mode": "self_hosted"}
     )
     assert res.status_code == 503
+
+
+def test_logs_page_escapes_duration_handles_nulls_and_rejects_blank_question(
+    tmp_path: Path,
+) -> None:
+    malformed_fields_run = {
+        "run_id": "20261208T000000Z-nulls",
+        "started_at": "2026-12-08T00:00:00+00:00",
+        "status": "failed",
+        "store_name": "fileSearchStores/demo-123",
+        "added": None,
+        "updated": None,
+        "skipped": None,
+        "failed": 1,
+        "files_uploaded": None,
+        "estimated_chunks_embedded": None,
+        "store_active_documents": None,
+        "store_size_bytes": None,
+        "duration_seconds": "<script>alert(1)</script>",
+    }
+    (tmp_path / "runs.jsonl").write_text(json.dumps(malformed_fields_run) + "\n", encoding="utf-8")
+
+    app = create_app(data_dir=tmp_path, enable_local_chat=True, sink=_StubSink())  # type: ignore[arg-type]
+    client = TestClient(app)
+
+    html_res = client.get("/logs")
+    assert html_res.status_code == 200
+    assert "<script>alert(1)</script>" not in html_res.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_res.text
+    assert ">None<" not in html_res.text
+
+    blank_res = client.post("/api/ask", json={"question": "   ", "mode": "managed"})
+    assert blank_res.status_code == 422
 
 
 def test_local_demo_rate_limit_enforced(tmp_path: Path, monkeypatch) -> None:

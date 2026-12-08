@@ -7,9 +7,14 @@ behind authentication (e.g. Nginx HTTP Basic Auth) with per-minute rate limiting
 from __future__ import annotations
 
 import html
+import json
+import logging
 import os
+import threading
 import time
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -18,7 +23,7 @@ from urllib.parse import quote
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.design_tokens import DESIGN_TOKENS_CSS, GOOGLE_FONTS_LINK
 from src.config import load_settings
@@ -27,6 +32,8 @@ from src.prompts import SYSTEM_PROMPT
 from src.sinks.custom_rag import DEFAULT_GROQ_MODEL, CustomRagEngine
 from src.sinks.gemini_sink import GeminiFileSearchSink
 from src.sinks.qdrant_sink import BatchEmbedder, QdrantSink
+
+logger = logging.getLogger(__name__)
 
 # Bespoke geometric Delta-Sync brand mark (layered prism + directional sync pulse)
 BRAND_LOGO_SVG = (
@@ -72,8 +79,39 @@ FAVICON_DATA_URI = "data:image/svg+xml," + quote(
 
 
 class AskRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     question: str = Field(..., min_length=2, max_length=500)
     mode: Literal["managed", "self_hosted"] = "managed"
+
+
+def _js_str(value: str) -> str:
+    """Safely encode a string as a JavaScript literal inside <script>."""
+    return json.dumps(value).replace("</", "<\\/")
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _format_nullable_count(value: Any) -> str:
+    if value is None:
+        return "—"
+    return html.escape(str(value))
+
+
+def _format_duration(value: Any) -> str:
+    if value is None or value == "":
+        return "—"
+    try:
+        return f"{float(value):.2f}s"
+    except (TypeError, ValueError):
+        return html.escape(str(value))
 
 
 def _format_bytes(num_bytes: Any) -> str:
@@ -96,9 +134,9 @@ def _status_indicator(status: str) -> str:
     if lower == "success":
         dot_cls = "status-dot"
         label = "Success"
-    elif lower in {"partial_failure", "dry_run"}:
+    elif lower in {"partial_failure", "dry_run", "no runs yet"}:
         dot_cls = "status-dot warn"
-        label = safe.replace("_", " ").title()
+        label = "No runs yet" if lower == "no runs yet" else safe.replace("_", " ").title()
     else:
         dot_cls = "status-dot error"
         label = safe.replace("_", " ").title()
@@ -115,7 +153,7 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
         else "—"
     )
     latest_delta = (
-        f"+{latest.get('added', 0)} / ~{latest.get('updated', 0)} / ={latest.get('skipped', 0)}"
+        f"+{_safe_int(latest.get('added'))} / ~{_safe_int(latest.get('updated'))} / ={_safe_int(latest.get('skipped'))}"
         if latest
         else "—"
     )
@@ -124,19 +162,20 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
     rows_html: list[str] = []
     for run in runs:
         ts = html.escape(str(run.get("started_at", "—"))[:19].replace("T", " ") + " UTC")
+        failed_val = _safe_int(run.get("failed"))
         rows_html.append(
             "<tr>"
             f'<td class="mono">{ts}</td>'
             f"<td>{_status_indicator(str(run.get('status', 'unknown')))}</td>"
-            f'<td class="num accent">+{int(run.get("added", 0))}</td>'
-            f'<td class="num warn">{int(run.get("updated", 0))}</td>'
-            f'<td class="num muted">{int(run.get("skipped", 0))}</td>'
-            f'<td class="num {"err" if int(run.get("failed", 0)) else "muted"}">{int(run.get("failed", 0))}</td>'
-            f'<td class="num">{int(run.get("files_uploaded", 0))}</td>'
-            f'<td class="num">{int(run.get("estimated_chunks_embedded", 0))}</td>'
-            f'<td class="num">{html.escape(str(run.get("store_active_documents", "—")))}</td>'
+            f'<td class="num accent">+{_safe_int(run.get("added"))}</td>'
+            f'<td class="num warn">{_safe_int(run.get("updated"))}</td>'
+            f'<td class="num muted">{_safe_int(run.get("skipped"))}</td>'
+            f'<td class="num {"err" if failed_val else "muted"}">{failed_val}</td>'
+            f'<td class="num">{_safe_int(run.get("files_uploaded"))}</td>'
+            f'<td class="num">{_safe_int(run.get("estimated_chunks_embedded"))}</td>'
+            f'<td class="num">{_format_nullable_count(run.get("store_active_documents"))}</td>'
             f'<td class="num muted">{_format_bytes(run.get("store_size_bytes"))}</td>'
-            f'<td class="num muted">{run.get("duration_seconds", "—")}s</td>'
+            f'<td class="num muted">{_format_duration(run.get("duration_seconds"))}</td>'
             "</tr>"
         )
 
@@ -399,14 +438,17 @@ def _render_demo_html(
 ) -> str:
     safe_store = html.escape(store_display_name)
     safe_gemini_model = html.escape(gemini_model)
-    safe_groq_model = html.escape(groq_model)
-    safe_collection = html.escape(qdrant_collection)
-    safe_embedder = html.escape(self_hosted_embedder_label)
     safe_prompt = html.escape(SYSTEM_PROMPT)
+    js_bot_avatar = _js_str(OPTIBOT_MARK_SVG)
+    js_store = _js_str(store_display_name)
+    js_gemini_model = _js_str(gemini_model)
+    js_groq_model = _js_str(groq_model)
+    js_qdrant_collection = _js_str(f"qdrant://{qdrant_collection}")
+    js_embedder = _js_str(self_hosted_embedder_label)
     sh_disabled_attr = (
         ""
         if self_hosted_enabled
-        else ' disabled title="Configure QDRANT_URL and GROQ_API_KEY to enable Self-Hosted RAG mode"'
+        else ' disabled title="Configure QDRANT_URL, GROQ_API_KEY, and embedding credentials to enable Self-Hosted RAG mode"'
     )
 
     return f"""<!DOCTYPE html>
@@ -857,6 +899,9 @@ def _render_demo_html(
             class="composer-input"
             id="question-input"
             type="text"
+            minlength="2"
+            maxlength="500"
+            aria-label="Ask a question about OptiSigns"
             placeholder="Ask me anything..."
             autocomplete="off"
             required
@@ -881,12 +926,12 @@ def _render_demo_html(
     const modeManagedBtn = document.getElementById("mode-managed");
     const modeSelfHostedBtn = document.getElementById("mode-self-hosted");
 
-    const BOT_AVATAR_HTML = '{OPTIBOT_MARK_SVG}';
-    const GEMINI_STORE_DISPLAY = '{safe_store}';
-    const GEMINI_MODEL = '{safe_gemini_model}';
-    const GROQ_MODEL = '{safe_groq_model}';
-    const QDRANT_COLLECTION = 'qdrant://{safe_collection}';
-    const SELF_HOSTED_EMBEDDER = '{safe_embedder}';
+    const BOT_AVATAR_HTML = {js_bot_avatar};
+    const GEMINI_STORE_DISPLAY = {js_store};
+    const GEMINI_MODEL = {js_gemini_model};
+    const GROQ_MODEL = {js_groq_model};
+    const QDRANT_COLLECTION = {js_qdrant_collection};
+    const SELF_HOSTED_EMBEDDER = {js_embedder};
 
     let activeMode = "managed";
     let resolvedGeminiStore = GEMINI_STORE_DISPLAY;
@@ -1137,7 +1182,10 @@ def _render_demo_html(
           throw new Error(`HTTP ${{res.status}} — upstream timeout or non-JSON response`);
         }}
         if (!res.ok) {{
-          throw new Error(data.detail || `HTTP ${{res.status}}`);
+          const detail = Array.isArray(data.detail)
+            ? data.detail.map((item) => item.msg || JSON.stringify(item)).join("; ")
+            : data.detail;
+          throw new Error(detail || `HTTP ${{res.status}}`);
         }}
         if (reqMode === "managed" && data.store_name) {{
           resolvedGeminiStore = data.store_name;
@@ -1193,70 +1241,105 @@ def create_app(
     else:
         chat_enabled = enable_local_chat
 
-    store_display_name = os.getenv("GEMINI_STORE_DISPLAY_NAME", "kb-delta-sync-store").strip()
+    store_display_name = (
+        os.getenv("GEMINI_STORE_NAME")
+        or os.getenv("GEMINI_STORE_DISPLAY_NAME")
+        or "kb-delta-sync-store"
+    ).strip()
     gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip()
     qdrant_collection = os.getenv("QDRANT_COLLECTION", "kb_articles").strip()
     embedding_provider = os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower()
-    self_hosted_embedder_label = (
-        "text-embedding-3-small (1536d)"
-        if embedding_provider == "openrouter"
-        else "gemini-embedding-001 (768d)"
-    )
+    if embedding_provider == "openrouter":
+        or_model = (
+            os.getenv("OPENROUTER_EMBEDDING_MODEL")
+            or os.getenv("EMBEDDING_MODEL")
+            or "openai/text-embedding-3-small"
+        ).strip()
+        short_or = or_model.split("/")[-1]
+        self_hosted_embedder_label = f"{short_or} (1536d)"
+        has_embed_key = bool((os.getenv("OPENROUTER_API_KEY") or "").strip())
+    else:
+        gem_embed_model = (os.getenv("EMBEDDING_MODEL") or "gemini-embedding-001").strip()
+        self_hosted_embedder_label = f"{gem_embed_model} (768d)"
+        has_embed_key = bool(
+            (os.getenv("GEMINI_API_KEY") or os.getenv("API_KEY") or "").strip()
+        )
     self_hosted_configured = custom_rag_engine is not None or bool(
-        (os.getenv("QDRANT_URL") or "").strip() and (os.getenv("GROQ_API_KEY") or "").strip()
+        (os.getenv("QDRANT_URL") or "").strip()
+        and (os.getenv("GROQ_API_KEY") or "").strip()
+        and has_embed_key
     )
 
-    app = FastAPI(title="KB Delta Sync Logs", docs_url=None, redoc_url=None)
     cached_sink: dict[str, GeminiFileSearchSink | None] = {"instance": sink}
     cached_custom_rag: dict[str, CustomRagEngine | None] = {"instance": custom_rag_engine}
+    owned_custom_rag = {"created": False}
+    state_lock = threading.Lock()
     ask_timestamps: deque[float] = deque()
     ask_rate_limit = max(1, int(os.getenv("ASK_RATE_LIMIT_PER_MIN", "20")))
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if owned_custom_rag["created"] and cached_custom_rag["instance"] is not None:
+                cached_custom_rag["instance"].qdrant_sink.close()
+
+    app = FastAPI(title="KB Delta Sync Logs", docs_url=None, redoc_url=None, lifespan=lifespan)
+
     def _get_sink() -> GeminiFileSearchSink:
-        if cached_sink["instance"] is None:
-            settings = load_settings(require_api_key=True)
-            cached_sink["instance"] = GeminiFileSearchSink(
-                api_key=settings.api_key,
-                store_display_name=settings.gemini_store_display_name,
-                store_name=settings.gemini_store_name,
-                model=settings.gemini_model,
-                chunk_max_words=settings.chunk_max_words,
-                chunk_overlap_words=settings.chunk_overlap_words,
-            )
-        return cached_sink["instance"]
+        with state_lock:
+            if cached_sink["instance"] is None:
+                settings = load_settings(require_api_key=True, require_writable_data_dir=False)
+                cached_sink["instance"] = GeminiFileSearchSink(
+                    api_key=settings.api_key,
+                    store_display_name=settings.gemini_store_display_name,
+                    store_name=settings.gemini_store_name,
+                    model=settings.gemini_model,
+                    chunk_max_words=settings.chunk_max_words,
+                    chunk_overlap_words=settings.chunk_overlap_words,
+                )
+            return cached_sink["instance"]
 
     def _get_custom_rag_engine() -> CustomRagEngine:
-        if cached_custom_rag["instance"] is None:
-            settings = load_settings(require_api_key=False)
-            if not settings.qdrant_url or not settings.groq_api_key:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Self-Hosted RAG mode requires QDRANT_URL and GROQ_API_KEY.",
+        with state_lock:
+            if cached_custom_rag["instance"] is None:
+                settings = load_settings(require_api_key=False, require_writable_data_dir=False)
+                if not settings.qdrant_url or not settings.groq_api_key:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Self-Hosted RAG mode requires QDRANT_URL and GROQ_API_KEY.",
+                    )
+                if settings.embedding_provider == "gemini" and not settings.api_key:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Self-Hosted RAG mode requires GEMINI_API_KEY for Gemini query embeddings.",
+                    )
+                if settings.embedding_provider == "openrouter" and not settings.openrouter_api_key:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Self-Hosted RAG mode requires OPENROUTER_API_KEY for OpenRouter query embeddings.",
+                    )
+                embedder = BatchEmbedder(
+                    provider=settings.embedding_provider,
+                    gemini_api_key=settings.api_key,
+                    openrouter_api_key=settings.openrouter_api_key or "",
+                    model=settings.embedding_model,
                 )
-            if settings.embedding_provider == "gemini" and not settings.api_key:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Self-Hosted RAG mode requires GEMINI_API_KEY for Gemini query embeddings.",
+                qsink = QdrantSink(
+                    qdrant_url=settings.qdrant_url,
+                    collection=settings.qdrant_collection,
+                    api_key=settings.qdrant_api_key,
+                    embedder=embedder,
                 )
-            embedder = BatchEmbedder(
-                provider=settings.embedding_provider,
-                gemini_api_key=settings.api_key,
-                openrouter_api_key=settings.openrouter_api_key or "",
-                model=settings.embedding_model,
-            )
-            qsink = QdrantSink(
-                qdrant_url=settings.qdrant_url,
-                collection=settings.qdrant_collection,
-                api_key=settings.qdrant_api_key,
-                embedder=embedder,
-            )
-            cached_custom_rag["instance"] = CustomRagEngine(
-                qdrant_sink=qsink,
-                groq_api_key=settings.groq_api_key,
-                groq_model=settings.groq_model,
-            )
-        return cached_custom_rag["instance"]
+                cached_custom_rag["instance"] = CustomRagEngine(
+                    qdrant_sink=qsink,
+                    groq_api_key=settings.groq_api_key,
+                    groq_model=settings.groq_model,
+                )
+                owned_custom_rag["created"] = True
+            return cached_custom_rag["instance"]
 
     @app.get("/", include_in_schema=False)
     def root() -> RedirectResponse:
@@ -1308,23 +1391,28 @@ def create_app(
                 status_code=403,
                 detail="Assistant demo endpoint is disabled in read-only logs mode.",
             )
-        now = time.monotonic()
-        while ask_timestamps and now - ask_timestamps[0] >= 60.0:
-            ask_timestamps.popleft()
-        if len(ask_timestamps) >= ask_rate_limit:
-            raise HTTPException(
-                status_code=429,
-                detail="Rate limit exceeded. Please wait a moment before asking again.",
-            )
-        ask_timestamps.append(now)
+        with state_lock:
+            now = time.monotonic()
+            while ask_timestamps and now - ask_timestamps[0] >= 60.0:
+                ask_timestamps.popleft()
+            if len(ask_timestamps) >= ask_rate_limit:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Rate limit exceeded. Please wait a moment before asking again.",
+                )
+            ask_timestamps.append(now)
 
         if payload.mode == "self_hosted":
             try:
-                sh_res = _get_custom_rag_engine().ask(payload.question.strip())
+                sh_res = _get_custom_rag_engine().ask(payload.question)
             except HTTPException:
                 raise
             except Exception as exc:
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
+                logger.exception("Self-Hosted RAG query failed")
+                raise HTTPException(
+                    status_code=500,
+                    detail="Self-Hosted RAG backend error. Please try again shortly.",
+                ) from exc
             return {
                 "mode": "self_hosted",
                 "question": sh_res.question,
@@ -1341,9 +1429,13 @@ def create_app(
 
         t0 = time.monotonic()
         try:
-            res = _get_sink().ask(payload.question.strip())
+            res = _get_sink().ask(payload.question)
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            logger.exception("Managed Gemini query failed")
+            raise HTTPException(
+                status_code=500,
+                detail="Managed Gemini backend error. Please try again shortly.",
+            ) from exc
         latency_ms = int((time.monotonic() - t0) * 1000)
         return {
             "mode": "managed",

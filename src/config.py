@@ -56,7 +56,11 @@ def resolve_writable_data_dir(preferred: Path) -> Path:
         return FALLBACK_DATA_DIR
 
 
-def load_settings(*, require_api_key: bool = True) -> Settings:
+def load_settings(
+    *,
+    require_api_key: bool = True,
+    require_writable_data_dir: bool = True,
+) -> Settings:
     """Load settings from .env and process environment."""
     load_dotenv()
 
@@ -75,13 +79,22 @@ def load_settings(*, require_api_key: bool = True) -> Settings:
         raise ValueError("CHUNK_OVERLAP_WORDS must be >= 0 and < CHUNK_MAX_WORDS.")
 
     raw_data_dir = Path(os.getenv("DATA_DIR", "./data"))
-    data_dir = resolve_writable_data_dir(raw_data_dir)
+    data_dir = (
+        resolve_writable_data_dir(raw_data_dir) if require_writable_data_dir else raw_data_dir
+    )
     store_name = (os.getenv("GEMINI_STORE_NAME") or "").strip() or None
     enable_local_chat = os.getenv("ENABLE_LOCAL_CHAT", "false").strip().lower() in {
         "1",
         "true",
         "yes",
     }
+    embedding_provider = os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower()
+    if embedding_provider == "openrouter":
+        embedding_model = (
+            os.getenv("OPENROUTER_EMBEDDING_MODEL") or os.getenv("EMBEDDING_MODEL") or ""
+        ).strip() or None
+    else:
+        embedding_model = (os.getenv("EMBEDDING_MODEL") or "").strip() or None
 
     return Settings(
         api_key=api_key,
@@ -100,11 +113,8 @@ def load_settings(*, require_api_key: bool = True) -> Settings:
         qdrant_url=(os.getenv("QDRANT_URL") or "").strip() or None,
         qdrant_api_key=(os.getenv("QDRANT_API_KEY") or "").strip() or None,
         qdrant_collection=os.getenv("QDRANT_COLLECTION", "kb_articles").strip(),
-        embedding_provider=os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower(),
-        embedding_model=(
-            os.getenv("EMBEDDING_MODEL") or os.getenv("OPENROUTER_EMBEDDING_MODEL") or ""
-        ).strip()
-        or None,
+        embedding_provider=embedding_provider,
+        embedding_model=embedding_model,
         openrouter_api_key=(os.getenv("OPENROUTER_API_KEY") or "").strip() or None,
         groq_api_key=(os.getenv("GROQ_API_KEY") or "").strip() or None,
         groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip(),

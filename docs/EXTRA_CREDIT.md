@@ -39,10 +39,12 @@ docker compose --profile qdrant --env-file .env -f deploy/docker-compose.vps.yml
 
 # Run dual-sink sync on the internal Docker network (Managed Gemini + Self-Hosted Qdrant)
 docker run --rm --network kb-delta-sync-net --env-file .env \
-  -e QDRANT_URL=http://qdrant:6333 kb-delta-sync:latest
+  -v "$(pwd)/data:/app/data" -e QDRANT_URL=http://qdrant:6333 kb-delta-sync:latest
 
-# Query self-hosted Qdrant directly via CLI
-python main.py --search-qdrant "How do I add a YouTube video?"
+# Query self-hosted Qdrant directly inside the internal Docker network
+docker run --rm --network kb-delta-sync-net --env-file .env \
+  -e QDRANT_URL=http://qdrant:6333 kb-delta-sync:latest \
+  --search-qdrant "How do I add a YouTube video?"
 ```
 
 ## Live Verification Snapshot

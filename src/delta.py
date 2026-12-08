@@ -7,6 +7,15 @@ from collections import defaultdict
 from src.models import CleanedArticle, DeltaPlan, RemoteDocument
 
 
+def _hash_matches(remote_hash: str, expected_hash: str) -> bool:
+    """Match full SHA-256 or 16-char display_name fallback prefix."""
+    if not remote_hash:
+        return False
+    return remote_hash == expected_hash or (
+        len(remote_hash) == 16 and expected_hash.startswith(remote_hash)
+    )
+
+
 def compute_delta_plan(
     articles: list[CleanedArticle],
     remote_docs: list[RemoteDocument],
@@ -41,7 +50,7 @@ def compute_delta_plan(
         matching_active = [
             doc
             for doc in existing
-            if doc.is_active and doc.content_hash == article.content_hash
+            if doc.is_active and _hash_matches(doc.content_hash, article.content_hash)
         ]
         if matching_active:
             keeper = matching_active[0]

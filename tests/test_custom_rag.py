@@ -7,7 +7,7 @@ import json
 import httpx
 
 from src.prompts import SYSTEM_PROMPT
-from src.sinks.custom_rag import CustomRagEngine, enforce_reply_constraints
+from src.sinks.custom_rag import CustomRagEngine, _dedupe_hits, enforce_reply_constraints
 from src.sinks.qdrant_sink import QdrantSearchHit
 
 
@@ -261,3 +261,51 @@ def test_enforce_reply_constraints_adds_fallback_when_body_empty() -> None:
     )
     assert cleaned.startswith("Here are the most relevant Help Center articles")
     assert "Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713" in cleaned
+
+
+def test_dedupe_hits_preserves_multiple_chunks_in_same_section() -> None:
+    shared_prefix = (
+        "[How to Use YouTube with OptiSigns > Setup]\n"
+        "Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713\n\n"
+    )
+    hits = [
+        QdrantSearchHit(
+            score=0.82,
+            article_id="360051014713",
+            title="YouTube",
+            heading_path="How to Use YouTube with OptiSigns > Setup",
+            article_url="https://support.optisigns.com/hc/en-us/articles/360051014713",
+            text=shared_prefix + "First chunk body content.",
+            chunk_index=0,
+        ),
+        QdrantSearchHit(
+            score=0.79,
+            article_id="360051014713",
+            title="YouTube",
+            heading_path="How to Use YouTube with OptiSigns > Setup",
+            article_url="https://support.optisigns.com/hc/en-us/articles/360051014713",
+            text=shared_prefix + "Second chunk body content.",
+            chunk_index=1,
+        ),
+    ]
+    deduped = _dedupe_hits(hits, limit=5)
+    assert len(deduped) == 2
+    assert [h.chunk_index for h in deduped] == [0, 1]
+
+
+def test_enforce_reply_constraints_skips_forced_urls_on_refusal_and_strips_backticks() -> None:
+    refusal = enforce_reply_constraints(
+        "I couldn't find information about that topic in the uploaded docs.",
+        ["https://support.optisigns.com/hc/en-us/articles/360051014713"],
+    )
+    assert "Article URL:" not in refusal
+
+    with_backticks = enforce_reply_constraints(
+        "- Open YouTube app.\n\n`Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713`",
+        [],
+    )
+    assert (
+        "Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713"
+        in with_backticks
+    )
+    assert "`" not in with_backticks

@@ -212,7 +212,7 @@ def test_run_sync_partial_failure_continues_remaining_articles(tmp_path: Path) -
     sink = GeminiFileSearchSink(api_key="test", store_display_name="kb-test", client=fake)
     settings = Settings(
         api_key="test",
-        gemini_model="gemini-3.5-flash",
+        gemini_model="gemini-3.5-flash-lite",
         gemini_store_name=None,
         gemini_store_display_name="kb-test",
         kb_base_url="https://support.optisigns.com",
@@ -237,3 +237,89 @@ def test_run_sync_partial_failure_continues_remaining_articles(tmp_path: Path) -
     assert result.estimated_chunks_embedded == 4
     assert (tmp_path / "runs.jsonl").exists()
     assert (tmp_path / "articles" / "ok-article.md").exists()
+
+
+def test_delta_plan_matches_16_char_display_name_hash_prefix() -> None:
+    full_hash = "a1b2c3d4e5f6071899990000111122223333444455556666777788889999aaaa"
+    art = _article("300", full_hash, "prefix-match")
+    remote = [
+        RemoteDocument(
+            resource_name="fileSearchStores/s1/documents/d300",
+            display_name=f"300__{full_hash[:16]}__prefix-match.md",
+            article_id="300",
+            content_hash=full_hash[:16],
+            article_url="https://support.optisigns.com/hc/en-us/articles/300",
+            state="STATE_ACTIVE",
+        )
+    ]
+    plan = compute_delta_plan([art], remote)
+    assert [a.article_id for a in plan.skipped] == ["300"]
+    assert plan.to_add == []
+    assert plan.to_update == []
+
+
+def test_gemini_sink_ask_passes_verbatim_system_prompt_and_filters_urls() -> None:
+    from src.prompts import SYSTEM_PROMPT
+
+    captured: dict[str, object] = {}
+
+    class _FakeModels:
+        def generate_content(self, *, model: str, contents: str, config: object) -> SimpleNamespace:
+            captured["model"] = model
+            captured["contents"] = contents
+            captured["config"] = config
+            chunk = SimpleNamespace(
+                retrieved_context=SimpleNamespace(
+                    title="YouTube Guide",
+                    uri="https://internal.googleapis.com/opaque/123",
+                    text="Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713",
+                )
+            )
+            return SimpleNamespace(
+                text="- Open Files/Assets -> Apps -> YouTube.",
+                candidates=[SimpleNamespace(grounding_metadata=SimpleNamespace(grounding_chunks=[chunk]))],
+            )
+
+    fake_client = SimpleNamespace(
+        models=_FakeModels(),
+        file_search_stores=SimpleNamespace(list=lambda: []),
+    )
+    sink = GeminiFileSearchSink(
+        api_key="test",
+        store_display_name="kb-test",
+        store_name="fileSearchStores/demo-123",
+        client=fake_client,
+    )
+    res = sink.ask("How do I add a YouTube video?")
+
+    assert captured["config"].system_instruction == SYSTEM_PROMPT
+    assert "internal.googleapis.com" not in res.answer
+    assert "Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713" in res.answer
+
+
+def test_run_sync_persists_failed_log_on_fatal_setup_error(tmp_path: Path) -> None:
+    class _ExplodingSink:
+        def ensure_store(self) -> str:
+            raise RuntimeError("simulated 403 key error")
+
+    settings = Settings(
+        api_key="test",
+        gemini_model="gemini-3.5-flash-lite",
+        gemini_store_name=None,
+        gemini_store_display_name="kb-test",
+        kb_base_url="https://support.optisigns.com",
+        kb_locale="en-us",
+        article_limit=10,
+        chunk_max_words=300,
+        chunk_overlap_words=50,
+        data_dir=tmp_path,
+        enable_local_chat=False,
+    )
+    result = run_sync(
+        settings,
+        sink=_ExplodingSink(),  # type: ignore[arg-type]
+        articles_override=[_article("401", "h401", "fatal-test")],
+    )
+    assert result.status == "failed"
+    assert any("simulated 403 key error" in err for err in result.errors)
+    assert (tmp_path / "runs.jsonl").exists()

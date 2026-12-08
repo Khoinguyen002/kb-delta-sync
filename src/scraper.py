@@ -22,12 +22,14 @@ def slugify_article(article_id: str, html_url: str, title: str) -> str:
     candidate = re.sub(rf"^{re.escape(article_id)}[-_]*", "", path_segment)
     if not candidate:
         candidate = title
-    slug = re.sub(r"[^a-z0-9]+", "-", candidate.lower()).strip("-")
+    slug = re.sub(r"[^a-z0-9]+", "-", candidate.lower()).strip("-")[:120].strip("-")
     return slug or f"article-{article_id}"
 
 
 def _parse_article(payload: dict[str, Any]) -> RawArticle | None:
     if payload.get("draft"):
+        return None
+    if payload.get("id") is None:
         return None
     body_html = (payload.get("body") or "").strip()
     if not body_html:
@@ -175,13 +177,31 @@ def scrape_articles(
                 print(f"[WARN] YouTube search enrichment failed: {exc}", file=sys.stderr)
 
         # 3. Fill remaining slots from recently updated articles (paginated)
+        base_parsed = urlparse(base)
+        seen_pages: set[str] = set()
+        max_pages = 50
+        pages_fetched = 0
         next_url: str | None = f"{base}/api/v2/help_center/{locale}/articles.json"
         next_params: dict[str, Any] | None = {
             "sort_by": "updated_at",
             "sort_order": "desc",
             "per_page": min(100, max(limit, 30)),
         }
-        while next_url and len(articles_by_id) < limit:
+        while next_url and len(articles_by_id) < limit and pages_fetched < max_pages:
+            next_parsed = urlparse(next_url)
+            if (next_parsed.scheme, next_parsed.netloc) != (
+                base_parsed.scheme,
+                base_parsed.netloc,
+            ):
+                print(
+                    f"[WARN] Stopping pagination: next_page host '{next_parsed.netloc}' does not match '{base_parsed.netloc}'.",
+                    file=sys.stderr,
+                )
+                break
+            if next_url in seen_pages:
+                break
+            seen_pages.add(next_url)
+            pages_fetched += 1
             page_data = _get_json_with_retry(client, next_url, params=next_params)
             for item in page_data.get("articles", []):
                 _add(item)
