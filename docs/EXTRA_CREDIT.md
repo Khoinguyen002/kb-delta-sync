@@ -11,7 +11,7 @@ Neither architecture is strictly superior in all dimensions; each carries distin
 | Dimension | Managed (`Gemini FileSearchStore`) | Self-Hosted (`Qdrant + OpenRouter + Groq`) |
 | --- | --- | --- |
 | **Operational footprint** | **Zero vector-DB ops** (fully managed container on Google Cloud) | Must run, secure, and back up a Qdrant container + volume |
-| **Network topology** | **1 round-trip** (embed + search + synthesize inside Google's datacenter) | **2 external hops** (embed query via OpenRouter → local Qdrant search `<20ms` → synthesize via Groq) |
+| **Network & retrieval loop** | **1 API round-trip** (server-side tool call, query rewrite, search & synthesis inside Google Cloud) | **Tool-calling loop** (Groq Turn 1 rewrites query via `search_kb(query)` → OpenRouter query embedding + local Qdrant `<20ms` search → Groq Turn 2 synthesis) |
 | **Chunking control** | Server-side `white_space_config` (`300 / 50` words); chunk count is estimated client-side | **Custom Python heading-aware chunker** (`##`/`###`, max `350w / 50w` overlap, atomic fenced code blocks); **exact `points_count` (`636` chunks across 50 articles)** |
 | **Retrieval transparency** | Opaque server ranking (exposes retrieved snippets in `grounding_metadata`) | Explicit **cosine similarity scores**, heading paths, and custom payload keyword indexes (`article_id`, `content_hash`) |
 | **LLM / embedding isolation** | Coupled to Google Gemini quota & model lifecycle | Decoupled: `openai/text-embedding-3-small` (1536d) + `openai/gpt-oss-120b` on Groq |
@@ -24,7 +24,10 @@ Neither architecture is strictly superior in all dimensions; each carries distin
    - Cursor-paginates `POST /points/scroll` (`limit=256`) for stateless delta detection — zero local SQLite/state file required.
    - **Atomic update order:** Generates deterministic **UUIDv5** point IDs (`article_id:content_hash:chunk_index`), runs `PUT /points?wait=true` FIRST, and deletes stale hashes (`article_id == X AND content_hash != new_hash`) ONLY after upsert succeeds.
    - Speaks Qdrant's official REST API directly via `httpx` (zero heavy `grpcio` dependency) and supports both `openrouter` (`1536d`) and `gemini` (`768d`, with automatic `429 retryDelay` backoff).
-3. **Synthesis & Guardrails (`src/sinks/custom_rag.py`):** Retrieves top-5 cosine chunks from Qdrant, passes them with the **exact verbatim `SYSTEM_PROMPT`** to Groq (`openai/gpt-oss-120b`), and applies a deterministic post-processing guardrail (`enforce_reply_constraints`, shared with `gemini_sink.py`) to guarantee `<= 5` flat bullets and `1–3` deduplicated `Article URL:` lines.
+3. **Tool-Calling Retrieval & Synthesis (`src/sinks/custom_rag.py`):** Mirrors how `FileSearchStore` works under the hood instead of naive pre-retrieval:
+   - **Turn 1 (Query Planning):** Passes the **exact verbatim `SYSTEM_PROMPT`** and user question to Groq (`openai/gpt-oss-120b`, `reasoning_effort="low"`) with a `search_kb(query)` tool (`tool_choice="required"`). Broad queries like `"what can you do?"` are rewritten by the LLM into domain-rich searches (lifting top cosine similarity from `~0.30` to `~0.67`).
+   - **Tool Execution:** Runs Qdrant cosine search (`top_k=5`, capped at 2 tool calls per turn, deduplicated by chunk key) and exposes the rewritten `search_queries` in the API/UI footer.
+   - **Turn 2 (Grounded Synthesis):** Synthesizes the reply from tool outputs with tools omitted (preventing loops), then applies the deterministic guardrail (`enforce_reply_constraints`, shared with `gemini_sink.py`) to guarantee `<= 5` flat bullets and `1–3` deduplicated `Article URL:` lines.
 
 ## Security & Running with Docker
 

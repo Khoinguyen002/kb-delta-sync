@@ -41,6 +41,7 @@ class _StubCustomRagEngine:
             retrieval_ms=110,
             generation_ms=320,
             latency_ms=430,
+            search_queries=["add YouTube video OptiSigns"],
         )
 
 
@@ -128,6 +129,7 @@ def test_local_demo_supports_managed_and_self_hosted_modes(tmp_path: Path) -> No
     assert body_s["model"] == "openai/gpt-oss-120b"
     assert body_s["latency_ms"] == 430
     assert body_s["grounding_chunks"][0]["score"] == 0.74
+    assert body_s["search_queries"] == ["add YouTube video OptiSigns"]
 
 
 def test_self_hosted_mode_returns_503_when_unconfigured(tmp_path: Path, monkeypatch) -> None:

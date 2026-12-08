@@ -902,7 +902,7 @@ def _render_demo_html(
         modelVal.textContent = GROQ_MODEL;
         chunkVal.textContent = "Heading-aware (max 350w / 50w)";
         embedVal.textContent = SELF_HOSTED_EMBEDDER;
-        chatSub.textContent = "Equivalent self-hosted RAG: custom chunker + Qdrant + Groq";
+        chatSub.textContent = "Tool-calling self-hosted RAG: search_kb → Qdrant → Groq";
       }} else {{
         backendVal.textContent = "Managed (Gemini File Search)";
         storeIdEl.textContent = resolvedGeminiStore;
@@ -1090,6 +1090,13 @@ def _render_demo_html(
       const parts = [];
       if (data.mode === "self_hosted") {{
         parts.push("Self-Hosted (Qdrant + Groq)");
+        if (Array.isArray(data.search_queries) && data.search_queries.length > 0) {{
+          const firstQ = String(data.search_queries[0] || "").trim();
+          if (firstQ) {{
+            const shortQ = firstQ.length > 42 ? firstQ.slice(0, 41) + "…" : firstQ;
+            parts.push(`search_kb("${{shortQ}}")`);
+          }}
+        }}
       }} else if (data.mode === "managed") {{
         parts.push("Managed (Gemini File Search)");
       }}
@@ -1328,6 +1335,7 @@ def create_app(
                 "latency_ms": sh_res.latency_ms,
                 "retrieval_ms": sh_res.retrieval_ms,
                 "generation_ms": sh_res.generation_ms,
+                "search_queries": sh_res.search_queries,
                 "timestamp": datetime.now(UTC).isoformat(),
             }
 
