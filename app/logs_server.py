@@ -405,7 +405,6 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
     <section class="panel">
       <div class="panel-header">
         <span class="panel-title">Run History (Newest First)</span>
-        <a class="mono" href="/api/logs" style="font-size:12px;">GET /api/logs</a>
       </div>
       <div class="table-wrap">
         <table>
@@ -434,7 +433,6 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
 
     <div class="footnote">
       <span>* Est. Chunks (Gemini) is estimated client-side (300/50 whitespace words) because Gemini API does not expose server chunkCount. † Qdrant Chunks shows +embedded / total points from self-hosted heading-aware chunking (350/50 words).</span>
-      <span>Endpoint: <a href="/health">/health</a></span>
     </div>
   </main>
 </body>
