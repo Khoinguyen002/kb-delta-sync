@@ -76,6 +76,11 @@ def test_logs_server_handles_missing_and_corrupt_jsonl_and_blocks_chat_by_defaul
         "store_active_documents": 50,
         "store_size_bytes": 250000,
         "duration_seconds": 18.4,
+        "qdrant": {
+            "collection": "kb_articles",
+            "chunks_embedded": 21,
+            "points_count": 657,
+        },
     }
     (tmp_path / "runs.jsonl").write_text(
         "{corrupt json line\n" + json.dumps(valid_run) + "\n\n",
@@ -91,6 +96,9 @@ def test_logs_server_handles_missing_and_corrupt_jsonl_and_blocks_chat_by_defaul
     assert html_res.status_code == 200
     assert "--accent-primary" in html_res.text
     assert "fileSearchStores/demo-123" in html_res.text
+    assert "Qdrant Chunks†" in html_res.text
+    assert "+21" in html_res.text
+    assert "/ 657" in html_res.text
 
 
 def test_local_demo_supports_managed_and_self_hosted_modes(tmp_path: Path) -> None:

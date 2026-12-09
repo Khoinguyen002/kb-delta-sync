@@ -114,6 +114,18 @@ def _format_duration(value: Any) -> str:
         return html.escape(str(value))
 
 
+def _format_qdrant_chunks(qdrant: Any) -> str:
+    """Format self-hosted Qdrant chunk stats as '+embedded / total' (or '—' when disabled)."""
+    if not isinstance(qdrant, dict):
+        return '<span class="muted">—</span>'
+    embedded = _safe_int(qdrant.get("chunks_embedded"))
+    pts = qdrant.get("points_count")
+    emb_cls = "accent" if embedded > 0 else "muted"
+    if pts is None:
+        return f'<span class="{emb_cls}">+{embedded}</span>'
+    return f'<span class="{emb_cls}">+{embedded}</span> <span class="muted">/ {html.escape(str(pts))}</span>'
+
+
 def _format_bytes(num_bytes: Any) -> str:
     if num_bytes is None:
         return "—"
@@ -173,6 +185,7 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
             f'<td class="num {"err" if failed_val else "muted"}">{failed_val}</td>'
             f'<td class="num">{_safe_int(run.get("files_uploaded"))}</td>'
             f'<td class="num">{_safe_int(run.get("estimated_chunks_embedded"))}</td>'
+            f'<td class="num">{_format_qdrant_chunks(run.get("qdrant"))}</td>'
             f'<td class="num">{_format_nullable_count(run.get("store_active_documents"))}</td>'
             f'<td class="num muted">{_format_bytes(run.get("store_size_bytes"))}</td>'
             f'<td class="num muted">{_format_duration(run.get("duration_seconds"))}</td>'
@@ -182,7 +195,7 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
     table_body = (
         "\n".join(rows_html)
         if rows_html
-        else '<tr><td colspan="11" class="empty">No sync runs logged yet. Run <code>python main.py</code> to execute the first sync.</td></tr>'
+        else '<tr><td colspan="12" class="empty">No sync runs logged yet. Run <code>python main.py</code> to execute the first sync.</td></tr>'
     )
 
     demo_nav = (
@@ -406,6 +419,7 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
               <th class="num">Failed</th>
               <th class="num">Uploaded</th>
               <th class="num">Est. Chunks*</th>
+              <th class="num">Qdrant Chunks†</th>
               <th class="num">Store Active</th>
               <th class="num">Store Size</th>
               <th class="num">Duration</th>
@@ -419,7 +433,7 @@ def _render_logs_html(runs: list[dict[str, Any]], *, local_chat_enabled: bool) -
     </section>
 
     <div class="footnote">
-      <span>* Est. Chunks is estimated client-side using the same 300-word / 50-word overlap window configured for Gemini white_space_config, because the Gemini API does not expose server-side chunkCount.</span>
+      <span>* Est. Chunks (Gemini) is estimated client-side (300/50 whitespace words) because Gemini API does not expose server chunkCount. † Qdrant Chunks shows +embedded / total points from self-hosted heading-aware chunking (350/50 words).</span>
       <span>Endpoint: <a href="/health">/health</a></span>
     </div>
   </main>
