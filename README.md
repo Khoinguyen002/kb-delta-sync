@@ -13,7 +13,7 @@ python main.py --ask "How do I add a YouTube video?"
 pytest -v                    # Run automated unit tests (34 tests)
 ```
 
-> **Note:** `API_KEY` and `GEMINI_API_KEY` both accept a **Google Gemini API key**. Default query model is `gemini-3.5-flash-lite` (officially supported for File Search; override via `GEMINI_MODEL`).
+> **Note:** `API_KEY` and `GEMINI_API_KEY` both accept a **Google Gemini API key**. Default query model is `gemini-3.5-flash-lite` (officially supported for File Search; override via `GEMINI_MODEL`). Because the live demo runs on the Gemini Free Tier, `Managed` queries may occasionally return transient `429 RESOURCE_EXHAUSTED` or `503 UNAVAILABLE` errors — retry after a few seconds or toggle to `Self-Hosted` on `/demo` for more consistent availability (decoupled from Google's quota).
 
 ## Docker & Daily Scheduled Job
 
